@@ -79,7 +79,7 @@
       loose.set(k, loose.has(k) ? null : name);
     }
     const find = name => exact.get(normName(name)) || loose.get(tokenKey(name)) || null;
-    return { id: name => find(name) || upper(name), unit: name => units[find(name)] || { models: [], gear: [] } };
+    return { id: name => find(name) || upper(name), unit: name => units[find(name)] || [] }; // list of variants, each [[model, [initial gear], { option: max }]]
   }
   // new model names -> old ones: same words first, then the closest name that contains (or is contained in) the new one
   function matchModels(names, old) {
@@ -99,7 +99,9 @@
     return { out, gap };
   }
   // the same unit could have different model names in each old faction file: take the set that fits best
-  const bestModels = (names, sets) => sets.map(s => matchModels(names, s)).reduce((a, b) => (b.out.size > a.out.size || (b.out.size === a.out.size && b.gap < a.gap) ? b : a), { out: new Map(), gap: 0 }).out;
+  const bestVariant = (names, sets) => sets.map(s => ({ set: s, ...matchModels(names, s.map(m => m[0])) })).reduce((a, b) => (b.out.size > a.out.size || (b.out.size === a.out.size && b.gap < a.gap) ? b : a), { set: [], out: new Map(), gap: 0 });
+  // plain melee attacks were all called "close combat weapon"
+  const BASIC_MELEE = /^(?!.*(power|lightning|thunder)).*(fists|kni(fe|ves)|hull|impact|feet|tracks|wheels|armature|relics of battle|close combat|combat weapons?)/i;
 
   function clean(text) {
     if (text == null) return '';
@@ -274,19 +276,62 @@
       const own = all.filter(w => !unitWords.has(w));
       return (own.length ? own : all).join(' ');
     };
-    const ids = new Map(), claimed = new Map(); // gear name -> id
+    const ids = new Map(), claimed = new Map(); // gear name -> id, and the other way round
+    const claim = (name, hit) => { const k = lower(name); ids.set(k, hit.trim()); if (!claimed.has(lower(hit))) claimed.set(lower(hit), k); };
+    const isFree = (hit, name) => !claimed.has(lower(hit)) || claimed.get(lower(hit)) === lower(name);
+    const similar = (name, list) => {
+      const exact = list.find(g => normName(g) === normName(name));
+      if (exact) return exact;
+      const c = list.filter(g => gearKey(g) === gearKey(name));
+      return c.length === 1 ? c[0] : null;
+    };
+    let oldGear = [];
     function idFor(base) {
       const k = lower(base);
       if (ids.has(k)) return ids.get(k);
-      let hit = old.gear.find(g => normName(g) === normName(base));
-      if (!hit) { const c = old.gear.filter(g => gearKey(g) === gearKey(base)); if (c.length === 1) hit = c[0]; }
-      if (hit) hit = hit.trim();
-      if (!hit || (claimed.has(lower(hit)) && claimed.get(lower(hit)) !== k)) hit = casing[k] || k;
-      if (!claimed.has(lower(hit))) claimed.set(lower(hit), k);
-      ids.set(k, hit);
-      return hit;
+      let hit = similar(base, oldGear);
+      if (!hit || !isFree(hit, base)) hit = casing[k] || k;
+      claim(base, hit);
+      return ids.get(k);
     }
-
+    // War Organ drops a saved model when it carries gear with an unknown id, so gear that was only renamed keeps its id.
+    const leavesOf = ms => (ms || []).flatMap(m => (m.isGroup ? leavesOf(m.models) : [m]));
+    const oldVariant = bestVariant(leavesOf(u.models).map(m => m.name), old).set;
+    (function matchGear() {
+      oldGear = uniq(oldVariant.flatMap(m => m[1].concat(Object.keys(m[2]))));
+      const baseNames = ws => weaponGroups(ws).map(g => g.base);
+      const leaves = leavesOf(u.models).map(m => ({
+        m,
+        init: uniq((Array.isArray(m.default) ? baseNames(m.default) : []).concat((m.groups || []).flatMap(g => { const o = initialOption(g); return o ? baseNames(o.weapons) : []; }))),
+        rest: (m.groups || []).flatMap(g => (g.options || []).flatMap(o => baseNames(o.weapons))),
+      }));
+      const everything = uniq(leaves.flatMap(l => l.init.concat(l.rest)));
+      const closest = name => {
+        const a = tokens(name);
+        return oldVariant.map(o => { const b = tokens(o[0]); const common = a.filter(x => b.includes(x)).length; return { o, s: common * 2 - Math.max(a.length, b.length) }; }).sort((x, y) => y.s - x.s)[0];
+      };
+      const jobs = leaves.map(l => ({ ...l, old: (closest(l.m.name) || {}).o })).filter(l => l.old);
+      for (const j of jobs) for (const n of j.init) { const hit = !ids.has(lower(n)) && similar(n, j.old[1]); if (hit && isFree(hit, n)) claim(n, hit); }
+      const pending = j => ({
+        now: j.init.filter(n => !ids.has(lower(n))),
+        before: j.old[1].filter(g => !claimed.has(lower(g)) && !everything.some(n => normName(n) === normName(g))),
+      });
+      for (const j of jobs) {
+        const { now, before } = pending(j);
+        const ccw = before.find(g => /^close[- ]combat weapons?$/i.test(g)), basic = now.filter(n => BASIC_MELEE.test(n));
+        if (ccw && basic.length === 1) claim(basic[0], ccw);
+      }
+      // renamed with extra words: "combat knife" -> "monomolecular combat knife"
+      for (const j of jobs) for (const g of pending(j).before) {
+        const words = tokens(g), longer = pending(j).now.filter(n => !similar(n, oldGear) && words.length > 1 && words.every(w => tokens(n).includes(w)));
+        if (longer.length === 1) claim(longer[0], g);
+      }
+      for (const j of jobs) {
+        const { now, before } = pending(j);
+        const left = now.filter(n => !similar(n, oldGear));
+        if (left.length === 1 && before.length === 1 && BASIC_MELEE.test(left[0]) === BASIC_MELEE.test(before[0])) claim(left[0], before[0]);
+      }
+    })();
     function registerWeaponGroup(baseName, profiles) {
       const sig = JSON.stringify(profiles.map(p => [p.name, p.Range, p.A, p.BS, p.WS, p.S, p.AP, p.D, p.Keywords]));
       const baseId = idFor(baseName);
@@ -316,7 +361,7 @@
       }
       return wid;
     }
-    function weaponItems(weapons) {
+    function weaponGroups(weapons) {
       const list = (weapons || []).filter(w => w && w.name);
       const baseOf = w => String(w.name).replace(/^➤\s*/, '').replace(/\s+[-–]\s+[^-–]+$/, '').trim();
       const counts = {};
@@ -328,8 +373,9 @@
         if (!groups.has(lower(key))) groups.set(lower(key), { base: key, profiles: [] });
         groups.get(lower(key)).profiles.push(w);
       }
-      return [...groups.values()].map(g => registerWeaponGroup(g.base, g.profiles));
+      return [...groups.values()];
     }
+    const weaponItems = weapons => weaponGroups(weapons).map(g => registerWeaponGroup(g.base, g.profiles));
     function wargearKey(name, cost, abilityText) {
       let title = String(name).trim();
       let text = abilityText ? clean(abilityText) : '';
@@ -644,8 +690,38 @@
 
     applyOfficialCosts();
     checkCosts();
-    const renamed = bestModels(compositions.map(c => c.ModelName), old.models);
+    const renamed = bestVariant(compositions.map(c => c.ModelName), old).out;
     const finalNames = compositions.map((c, i) => renamed.get(i) || c.ModelName);
+    // gear that War Organ offered as one item ("cyclone missile launcher and storm bolter")
+    const combos = oldGear.filter(g => / and /i.test(g) && !claimed.has(lower(g)));
+    for (const c of compositions) for (const w of c.Wargear) for (const o of w.Options) for (const choice of o.Options) {
+      if (choice.Items.length < 2) continue;
+      const parts = choice.Items.map(gearKey).sort().join('|');
+      const combo = combos.find(g => g.split(/ and /i).map(gearKey).sort().join('|') === parts);
+      if (!combo) continue;
+      if (!reg.defs.has(combo)) {
+        const weapons = choice.Items.filter(i => reg.byKey.has(lower(i)));
+        const def = { Key: combo, DisplayName: combo[0].toUpperCase() + combo.slice(1), GrantsWeapons: weapons };
+        const abilities = uniq(choice.Items.flatMap(i => (reg.defs.get(i) && reg.defs.get(i).GrantsAbilities) || []));
+        if (abilities.length) def.GrantsAbilities = abilities;
+        const cost = choice.Items.reduce((a, i) => a + priceOf(i), 0);
+        if (cost) def.Cost = cost;
+        reg.defs.set(combo, def);
+      }
+      choice.Items = [combo];
+    }
+    // gear for the whole unit that IRONBUILT hangs from the sergeant: also offer it where War Organ had it
+    compositions.forEach((c, i) => {
+      const before = oldVariant.find(m => m[0] === finalNames[i]);
+      if (!before || c.Wargear.length !== 1) return;
+      const offered = new Set(c.Wargear[0].InitialWargear.concat(c.Wargear[0].Options.flatMap(o => o.Options.flatMap(x => x.Items))));
+      for (const [item, max] of Object.entries(before[2])) {
+        if (offered.has(item) || priceOf(item)) continue;
+        const from = compositions.find(x => x !== c && x.Wargear[0].Options.some(o => !o.Replaces && o.Options.length === 1 && o.Options[0].Items.length === 1 && o.Options[0].Items[0] === item));
+        if (!from) continue;
+        c.Wargear[0].Options.push({ ...(max ? { Max: max } : {}), Options: [{ Items: [item] }] });
+      }
+    });
     compositions.forEach((c, i) => { if (finalNames.indexOf(finalNames[i]) === finalNames.lastIndexOf(finalNames[i])) c.ModelName = finalNames[i]; });
 
     // points
