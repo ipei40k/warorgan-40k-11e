@@ -40,12 +40,16 @@
   // Same spelling everywhere for the keywords used as categories.
   const categoryKeyword = k => CATEGORY_ALIASES[lower(k)] || (CATEGORIES.find(([c]) => lower(c) === lower(k)) || [k])[0];
 
+  // Units whose models changed name and are common in saved lists: they also keep the old names, at 0 models.
+  const KEEP_OLD_MODELS = ['TERMINATOR ASSAULT SQUAD'];
+
   // Extra costs printed in the official Munitorum Field Manual (v1.7) that the IRONBUILT data does not carry.
   // Only used while IRONBUILT has no cost of its own for that item.
   // item + cost: "per <item>" cost. model: models that carry the item, when IRONBUILT does not list it as gear.
   // extraModel + cost: models added on top of the unit size, at that cost each.
+  // carries: weapon of that model that comes with the item. List texts name the weapon but not the item.
   const OFFICIAL_COSTS = [
-    { unit: 'VICTRIX HONOUR GUARD', item: 'Banner of Macragge', cost: 15, model: /ancient/i },
+    { unit: 'VICTRIX HONOUR GUARD', item: 'Banner of Macragge', cost: 15, model: /ancient/i, carries: 'Master-crafted Bolt Carbine' },
     { unit: 'THUNDERWOLF CAVALRY', item: 'Storm Shield', cost: 10 },
     { unit: 'WOLF GUARD TERMINATORS', item: 'Storm Shield', cost: 10 },
     { unit: 'DEATHWING TERMINATOR SQUAD', item: 'Chainfist', cost: 5 },
@@ -64,6 +68,8 @@
   const ciIncludes = (arr, v) => (arr || []).some(x => lower(x) === lower(v));
   const normName = s => lower(s).replace(/[’‘`]/g, "'").replace(/\s+/g, ' ');
   const squash = s => lower(s).replace(/[^a-z0-9]/g, '');
+  // how War Organ compares the names of an imported list text
+  const textKey = s => lower(s).replace(/[^a-z0-9]+/g, ' ').trim();
 
   // ---------- names of the previous War Organ data ----------
   // Saved lists only store unit, model and gear names. Reusing the old spelling keeps those lists working.
@@ -269,7 +275,7 @@
     }
 
     // weapons registry
-    const reg = { ranged: [], melee: [], byKey: new Map(), defs: new Map(), abilityTitles: new Set(unitAbilities.map(a => a.Title)) };
+    const reg = { ranged: [], melee: [], byKey: new Map(), labels: new Map(), defs: new Map(), abilityTitles: new Set(unitAbilities.map(a => a.Title)) };
     const unitWords = new Set(tokens(unitName).concat('astarte'));
     const gearKey = s => {
       const all = tokens(String(s).replace(/^\s*\d+\s+/, ''));
@@ -339,6 +345,7 @@
       while (reg.byKey.has(lower(wid)) && reg.byKey.get(lower(wid)) !== sig) { n++; wid = `${baseId} (${n})`; }
       if (!reg.byKey.has(lower(wid))) {
         reg.byKey.set(lower(wid), sig);
+        reg.labels.set(wid, String(baseName).trim());
         for (const p of profiles) {
           const melee = /melee/i.test(p.type || '') || /^melee$/i.test(String(p.Range || '').trim());
           const kw = String(p.Keywords ?? '').trim();
@@ -512,7 +519,10 @@
             key = wargearKey(c.item, 0, null);
             const title = [...reg.abilityTitles].find(t => lower(t) === lower(c.item));
             if (title) Object.assign(reg.defs.get(key), { GrantsAbilities: [title], TagName: title });
-            for (const b of bearers) for (const w of b.Wargear) w.InitialWargear.push(key);
+            const weapon = c.carries && idFor(c.carries);
+            const own = weapon && reg.byKey.has(lower(weapon)) && bearers.every(b => b.Wargear.every(w => w.InitialWargear.includes(weapon) && !w.Options.length));
+            if (own) reg.defs.get(key).GrantsWeapons = [weapon];
+            for (const b of bearers) for (const w of b.Wargear) w.InitialWargear = w.InitialWargear.filter(i => !own || i !== weapon).concat(key);
           }
         }
         if (!key) { if (!isLegends) warnings.push(`coste oficial sin aplicar (${c.item})`); continue; }
@@ -691,7 +701,15 @@
     applyOfficialCosts();
     checkCosts();
     const renamed = bestVariant(compositions.map(c => c.ModelName), old).out;
-    const finalNames = compositions.map((c, i) => renamed.get(i) || c.ModelName);
+    const previousNames = compositions.map((c, i) => renamed.get(i) || c.ModelName);
+    // An imported list text only finds a model by the name IRONBUILT prints (plurals aside): the old name stays when it is the same one.
+    const printedName = s => tokenKey(String(s).replace(/\s+w\/.*$/i, '').replace(/\s*[([].*$/, ''));
+    const printed = new Set(leavesOf(u.models).map(m => printedName(m.name)));
+    const finalNames = compositions.map((c, i) => {
+      const before = previousNames[i];
+      if (printedName(c.ModelName) === tokenKey(before) || tokenKey(before) === tokenKey(c.ModelName) || !printed.has(tokenKey(c.ModelName))) return before;
+      return /[^s]s$/.test(before) && c.Limit.Max > 1 && !/s$|\swith\s/i.test(c.ModelName) ? `${c.ModelName}s` : c.ModelName;
+    });
     // gear that War Organ offered as one item ("cyclone missile launcher and storm bolter")
     const combos = oldGear.filter(g => / and /i.test(g) && !claimed.has(lower(g)));
     for (const c of compositions) for (const w of c.Wargear) for (const o of w.Options) for (const choice of o.Options) {
@@ -712,7 +730,7 @@
     }
     // gear for the whole unit that IRONBUILT hangs from the sergeant: also offer it where War Organ had it
     compositions.forEach((c, i) => {
-      const before = oldVariant.find(m => m[0] === finalNames[i]);
+      const before = oldVariant.find(m => m[0] === previousNames[i]);
       if (!before || c.Wargear.length !== 1) return;
       const offered = new Set(c.Wargear[0].InitialWargear.concat(c.Wargear[0].Options.flatMap(o => o.Options.flatMap(x => x.Items))));
       for (const [item, max] of Object.entries(before[2])) {
@@ -723,6 +741,41 @@
       }
     });
     compositions.forEach((c, i) => { if (finalNames.indexOf(finalNames[i]) === finalNames.lastIndexOf(finalNames[i])) c.ModelName = finalNames[i]; });
+    if (KEEP_OLD_MODELS.includes(id)) {
+      const copies = compositions.map((c, i) => ({ ...clone(c), ModelName: previousNames[i], Limit: { ...c.Limit, Min: 0 } }));
+      compositions.push(...copies.filter(c => !compositions.some(x => x.ModelName === c.ModelName)));
+    }
+
+    // Gear keeps its old id for saved lists, but list texts use the IRONBUILT name: War Organ reads it from the label,
+    // and from the granted weapons when the text has one line per profile ("Bolt Rifle - Saturation").
+    (function labelGear() {
+      const all = reg.ranged.concat(reg.melee), taken = new Set([...reg.byKey.keys()]), split = new Map(), counted = new Set();
+      JSON.stringify(u.models || [], (k, v) => { if (v && v.__count > 1 && v.name) counted.add(textKey(v.name)); return v; });
+      for (const [id, name] of reg.labels) {
+        const profiles = all.filter(w => w.Id === id);
+        const titles = uniq(profiles.map(w => w.DisplayName.replace(/^➤\s*/, '')));
+        const amount = (id.match(/^\d+\s/) || [''])[0];
+        const several = amount && counted.has(textKey(name));
+        const label = several ? amount + name : name;
+        const def = reg.defs.get(id) || { Key: id };
+        if (titles.length > 1) {
+          taken.delete(lower(id));
+          const ids = new Map(titles.map(t => { let x = lower(t), n = 1; while (taken.has(x)) x = `${lower(t)} (${++n})`; taken.add(x); return [t, x]; }));
+          for (const w of profiles) w.Id = ids.get(w.DisplayName.replace(/^➤\s*/, ''));
+          split.set(id, [...ids.values()]);
+          def.GrantsWeapons = uniq((def.GrantsWeapons || []).concat(id));
+        }
+        // The text says "2x Godhammer Lascannon". Carrying the single weapon twice matches it, and War Organ still shows
+        // "2 Godhammer Lascannons". Only for fixed gear: optional gear would look unselected in lists saved before.
+        const sets = compositions.flatMap(x => x.Wargear);
+        const fixed = several && !priceOf(id) && !sets.some(w => w.Options.some(o => (o.Replaces || []).includes(id) || o.Options.some(x => x.Items.includes(id))));
+        if (fixed) for (const w of sets) if (w.InitialWargear.includes(id)) w.InitialWargear.push(...Array(parseInt(amount, 10) - 1).fill(id));
+        if (titles.length < 2 && !fixed && (several || textKey(label) === textKey(id))) continue;
+        if (!def.DisplayName) def.DisplayName = fixed ? name : label;
+        reg.defs.set(id, def);
+      }
+      for (const d of reg.defs.values()) if (d.GrantsWeapons) d.GrantsWeapons = uniq(d.GrantsWeapons.flatMap(g => split.get(g) || [g]));
+    })();
 
     // points
     const points = convertPoints(u, ctx, compositions.filter(c => c.UpgradeCost == null));
@@ -979,6 +1032,12 @@ Se ofrece tal cual, sin garantías.
           if (id !== unit.Id) log.warn(`${rosterName}: unidad duplicada '${unit.Id}' renombrada a '${id}'.`);
           unit.Id = id;
           out.push(unit);
+          // "INVADER ATV" / "Invader ATVs": saved lists need the old name and list texts the new one, so both exist
+          const printed = upper(u.name);
+          if (textKey(printed) !== textKey(unit.Id) && tokenKey(printed) === tokenKey(unit.Id) && !ibUnits.some(x => x !== u && names.id(String(x.name).trim()) === printed)) {
+            out.push({ ...clone(unit), Id: printed });
+            log.info(`${rosterName}: '${unit.Id}' también como '${printed}'.`);
+          }
         } catch (err) {
           log.error(`${rosterName}.${upper(u && u.name)}: no se pudo convertir (${err.message}).`);
         }

@@ -43,6 +43,14 @@ War Organ guarda en cada lista solo los nombres de unidades, miniaturas y equipo
 instalados. Por eso el conversor reutiliza los nombres de los datos antiguos (`Units` en `data/warorgan-style.json`) y
 une en una sola línea las variantes de equipo de una misma miniatura, con el tamaño mínimo real de la escuadra.
 
+### Importar una lista desde texto
+
+*Import from copied text* busca cada nombre del texto en los datos. El conversor deja las miniaturas con el nombre que
+escribe IRONBUILT y añade al equipo su nombre nuevo sin cambiar el antiguo, que es el que usan las listas guardadas.
+
+Un límite es de War Organ y no se puede arreglar aquí: de la línea `Adeptus Astartes (Ultramarines)` solo lee
+`Adeptus Astartes` y crea la lista como Space Marines, sin las unidades del capítulo. Antes de copiar el texto, deja en
+esa línea solo `Ultramarines` (o el capítulo que sea). Con Tau, la línea debe decir `Tau Empire`.
 ## Ficheros
 
 | Ruta | Contenido |
