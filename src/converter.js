@@ -1,0 +1,998 @@
+/*
+ * IRONBUILT -> WarOrgan dataset converter (core).
+ * Pure functions: works in the browser and in Node (globalThis.IronbuiltToWarOrgan).
+ * Data comes from the IRONBUILT community datasets; faction look, colours, categories,
+ * allies and file layout come from the old WarOrgan FactionInfoData.json ("style").
+ *
+ * Code under the MIT License. The validation rules are ported from WarOrgan.Data.BuildDataset
+ * (https://github.com/PendulumPower/WarOrgan.Data.40k11e), used under this licence:
+ *
+ * MIT License - Copyright (c) 2026 zenchovey
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+ * associated documentation files (the "Software"), to deal in the Software without restriction,
+ * including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial
+ * portions of the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+ * LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The game data this code converts is NOT covered by the MIT License. See NOTICE.md.
+ */
+(function (root) {
+  'use strict';
+
+  const DATASET_ID = 'Warhammer 40k 11th';
+
+  // ---------- small helpers ----------
+  const lower = s => String(s ?? '').trim().toLowerCase();
+  const upper = s => String(s ?? '').trim().toUpperCase();
+  const uniq = arr => [...new Set(arr)];
+  const clone = x => JSON.parse(JSON.stringify(x));
+  const ciIncludes = (arr, v) => (arr || []).some(x => lower(x) === lower(v));
+  const normName = s => lower(s).replace(/[’‘`]/g, "'").replace(/\s+/g, ' ');
+  const squash = s => lower(s).replace(/[^a-z0-9]/g, '');
+
+  function clean(text) {
+    if (text == null) return '';
+    return String(text)
+      .replace(/\*\*\^\^(.+?)\^\^\*\*/g, (_, k) => k.toUpperCase())
+      .replace(/\^\^\*\*(.+?)\*\*\^\^/g, (_, k) => k.toUpperCase())
+      .replace(/\^\^(.+?)\^\^/g, (_, k) => k.toUpperCase())
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/\r\n/g, '\n')
+      .trim();
+  }
+
+  // ---------- faction plan (old WarOrgan layout) ----------
+  // ib: IRONBUILT faction key. sm: Space Marines chapter id ("Codex" = generic).
+  const SM_BIG = ['Black Templars', 'Blood Angels', 'Dark Angels', 'Space Wolves', 'Deathwatch'];
+  const SM_SMALL = ['Ultramarines', 'Imperial Fists', 'Iron Hands', 'Raven Guard', 'Salamanders', 'White Scars'];
+  const FACTION_KEYWORD_ALIASES = { "t'au empire": 'Tau Empire', 't’au empire': 'Tau Empire' };
+
+  function buildPlan(opts) {
+    const sm = opts.useCodex ? 'Adeptus Astartes (Codex)' : 'Adeptus Astartes';
+    const cu = opts.useCodex ? 'Adeptus Custodes (Codex)' : 'Adeptus Custodes';
+    const simple = [
+      ['Adepta Sororitas'], ['Adeptus Custodes', cu], ['Adeptus Mechanicus'], ['Aeldari'], ['Astra Militarum'],
+      ['Chaos Daemons'], ['Chaos Knights'], ['Chaos Space Marines'], ['Death Guard'], ['Drukhari'],
+      ["Emperor's Children"], ['Genestealer Cults'], ['Grey Knights'], ['Imperial Agents', 'Agents of the Imperium'],
+      ['Imperial Knights'], ['Leagues of Votann'], ['Necrons'], ['Orks'], ['Tau Empire', "T'au Empire"],
+      ['Thousand Sons'], ['Tyranids'], ['World Eaters'],
+    ].map(([name, ib]) => ({ name, ib: ib || name, kind: 'simple' }));
+    const marines = [
+      { name: 'Space Marines', ib: sm, kind: 'sm', chapter: 'Codex' },
+      ...SM_BIG.map(c => ({ name: c, ib: sm, kind: 'sm', chapter: c, big: true })),
+      ...SM_SMALL.map(c => ({ name: c, ib: sm, kind: 'sm', chapter: c, big: false })),
+    ];
+    return [...simple, ...marines, { name: 'Adeptus Titanicus', kind: 'titans' }];
+  }
+
+  // ---------- logging ----------
+  function makeLog() {
+    const entries = [];
+    return {
+      entries,
+      info: m => entries.push({ level: 'info', m }),
+      warn: m => entries.push({ level: 'warn', m }),
+      error: m => entries.push({ level: 'error', m }),
+      count: l => entries.filter(e => e.level === l).length,
+    };
+  }
+
+  // ---------- base sizes ----------
+  function parseBase(text) {
+    if (!text) return undefined;
+    const t = String(text).trim();
+    if (/hull/i.test(t)) return { Type: 2 };
+    if (/large flying/i.test(t)) return { Type: 4 };
+    if (/small flying|flying/i.test(t)) return { Type: 3 };
+    const oval = t.match(/(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)/i);
+    if (oval) return { Size: `${oval[1]}x${oval[2]}`, Type: 1 };
+    const round = t.match(/(\d+(?:\.\d+)?)\s*mm/i);
+    if (round) return { Size: round[1], Type: 0 };
+    return { Type: 5, Description: t };
+  }
+  function baseFor(unit, modelName) {
+    const detail = unit.baseSizeDetail || unit.legendsBaseSize;
+    if (detail && typeof detail === 'string') {
+      for (const part of detail.split('·')) {
+        const m = part.match(/^\s*(.+?):\s*(.+)$/);
+        if (m && normName(modelName).includes(normName(m[1]))) return parseBase(m[2]);
+      }
+      const first = detail.split('·')[0];
+      if (!/:/.test(first)) return parseBase(first);
+    }
+    return parseBase(unit.baseSize || (typeof unit.legendsBaseSize === 'string' ? unit.legendsBaseSize : null));
+  }
+
+  // ---------- unit conversion ----------
+  function convertUnit(u, ctx) {
+    const { log, casing } = ctx;
+    const unitName = String(u.name).trim();
+    const id = upper(unitName);
+    const warnings = [];
+
+    // keywords / faction keywords
+    const kwRaw = (u.keywords || []).map(k => String(k).trim()).filter(Boolean);
+    let factionKws = kwRaw.filter(k => /^faction:/i.test(k)).map(k => k.replace(/^faction:\s*/i, '').trim())
+      .map(k => FACTION_KEYWORD_ALIASES[lower(k)] || k);
+    let keywords = kwRaw.filter(k => !/^faction:/i.test(k));
+    if (ctx.chapterKeyword) {
+      factionKws = uniq([...factionKws, ctx.chapterKeyword]);
+      keywords = keywords.filter(k => lower(k) !== lower(ctx.chapterKeyword));
+    }
+    keywords = uniq(keywords);
+    factionKws = uniq(factionKws);
+
+    // abilities
+    const unitAbilities = [];
+    const infos = [];
+    let special = null;
+    let flags = 0;
+    let leaderListAbility = null;
+    const invulByModel = {}; // model name fragment -> value
+    let unitInvul = null;
+
+    for (const c of u.coreRules || []) {
+      if (/^invulnerable save/i.test(c.name || '')) {
+        const v = String(c.value || '').match(/\d\+/);
+        if (v) unitInvul = v[0];
+      }
+    }
+    for (const a of u.abilities || []) {
+      const name = String(a.name || '').trim();
+      const desc = clean(a.desc);
+      if (!name) continue;
+      if (/^invulnerable save/i.test(name)) {
+        const v = (desc.match(/\d\+/) || name.match(/\d\+/) || [])[0];
+        const who = (name.match(/\(([^)]+)\)/) || name.match(/:\s*(.+)$/) || [])[1];
+        if (v && who && !/^\d\+$/.test(who)) invulByModel[normName(who)] = v;
+        else if (v && !unitInvul) unitInvul = v;
+        if (desc.replace(/\d\+\*?/, '').trim().length > 12) unitAbilities.push({ Title: name, Text: desc });
+        continue;
+      }
+      if (/^leader$/i.test(name) || /^support$/i.test(name)) { leaderListAbility = { name, desc }; continue; }
+      if (/^supreme commander/i.test(name)) { infos.push({ Title: 'SUPREME COMMANDER', Text: desc }); flags |= 2; continue; }
+      if (/must be your warlord/i.test(desc)) flags |= 2;
+      if (/cannot be (?:selected as )?your warlord/i.test(desc)) flags |= 1;
+      unitAbilities.push({ Title: name, Text: desc });
+    }
+    const subByType = {};
+    for (const s of u.subAbilities || []) {
+      const type = String(s.type || '').trim();
+      const entry = { Title: String(s.name || type || 'Ability').trim(), Text: clean(s.desc) };
+      if (/^transport$/i.test(type)) infos.push({ Title: 'TRANSPORT', Text: entry.Text || entry.Title });
+      else if (/^wargear$/i.test(type) || !type) unitAbilities.push(entry);
+      else (subByType[type] ||= []).push(entry);
+    }
+    const types = Object.keys(subByType);
+    if (types.length) {
+      special = { Name: upper(types[0]), Sections: subByType[types[0]] };
+      for (const t of types.slice(1)) unitAbilities.push(...subByType[t]);
+    }
+
+    // core abilities
+    const isSupport = (u.coreRules || []).some(c => /^support$/i.test(c.name)) && !(u.coreRules || []).some(c => /^leader$/i.test(c.name));
+    const coreAbilities = [];
+    for (const c of u.coreRules || []) {
+      const name = String(c.name || '').trim();
+      if (!name || /^invulnerable save/i.test(name)) continue;
+      if (ctx.armyRuleNames.has(lower(name))) continue;
+      const value = c.value == null ? '' : String(c.value).trim();
+      coreAbilities.push(value ? `${name} ${value}` : name);
+    }
+    if (leaderListAbility && !coreAbilities.some(c => /^(leader|support)$/i.test(c))) coreAbilities.push(isSupport ? 'Support' : 'Leader');
+
+    // leader info
+    let leaderInfo;
+    if (leaderListAbility) {
+      const lines = leaderListAbility.desc.split('\n').map(l => l.trim());
+      const names = lines.filter(l => /^[■•▪]/.test(l)).map(l => upper(l.replace(/^[■•▪]\s*/, '').replace(/[*^]/g, '')));
+      const rest = lines.filter(l => l && !/^[■•▪]/.test(l) && !/can be attached to the following/i.test(l)).join('\n').trim();
+      leaderInfo = { UnitNames: uniq(names.filter(Boolean)) };
+      if (isSupport) leaderInfo.LeaderType = 'Support';
+      if (rest) leaderInfo.Description = rest;
+      const refs = unitAbilities.filter(a => /while this model is leading|while this unit is leading|while leading a unit/i.test(a.Text)).map(a => ({ AbilityId: a.Title }));
+      if (refs.length) leaderInfo.Abilities = refs;
+    }
+
+    // weapons registry
+    const reg = { ranged: [], melee: [], byKey: new Map(), defs: new Map(), abilityTitles: new Set(unitAbilities.map(a => a.Title)) };
+    const idFor = base => casing[lower(base)] || lower(base);
+
+    function registerWeaponGroup(baseName, profiles) {
+      const sig = JSON.stringify(profiles.map(p => [p.name, p.Range, p.A, p.BS, p.WS, p.S, p.AP, p.D, p.Keywords]));
+      const baseId = idFor(baseName);
+      let n = 1, wid = baseId;
+      while (reg.byKey.has(lower(wid)) && reg.byKey.get(lower(wid)) !== sig) { n++; wid = `${baseId} (${n})`; }
+      if (!reg.byKey.has(lower(wid))) {
+        reg.byKey.set(lower(wid), sig);
+        for (const p of profiles) {
+          const melee = /melee/i.test(p.type || '') || /^melee$/i.test(String(p.Range || '').trim());
+          const kw = String(p.Keywords ?? '').trim();
+          const w = {
+            Id: wid,
+            DisplayName: String(p.name).trim(),
+            Flags: 'None',
+            Stats: [
+              { Id: 'Range', Value: String(p.Range ?? (melee ? 'Melee' : '-')).trim() || '-' },
+              { Id: 'A', Value: String(p.A ?? '-').trim() || '-' },
+              melee ? { Id: 'WS', Value: String(p.WS ?? p.BS ?? '-').trim() || '-' } : { Id: 'BS', Value: String(p.BS ?? p.WS ?? '-').trim() || '-' },
+              { Id: 'S', Value: String(p.S ?? '-').trim() || '-' },
+              { Id: 'AP', Value: String(p.AP ?? '-').trim() || '-' },
+              { Id: 'D', Value: String(p.D ?? '-').trim() || '-' },
+            ],
+          };
+          if (kw && kw !== '-') w.Keywords = upper(kw);
+          (melee ? reg.melee : reg.ranged).push(w);
+        }
+      }
+      return wid;
+    }
+    function weaponItems(weapons) {
+      const list = (weapons || []).filter(w => w && w.name);
+      const baseOf = w => String(w.name).replace(/^➤\s*/, '').replace(/\s+[-–]\s+[^-–]+$/, '').trim();
+      const counts = {};
+      list.forEach(w => { const b = lower(baseOf(w)); counts[b] = (counts[b] || 0) + 1; });
+      const groups = new Map();
+      for (const w of list) {
+        const multi = /^➤/.test(w.name) || counts[lower(baseOf(w))] > 1;
+        const key = multi ? baseOf(w) : String(w.name).trim();
+        if (!groups.has(lower(key))) groups.set(lower(key), { base: key, profiles: [] });
+        groups.get(lower(key)).profiles.push(w);
+      }
+      return [...groups.values()].map(g => registerWeaponGroup(g.base, g.profiles));
+    }
+    function wargearKey(name, cost, abilityText) {
+      let title = String(name).trim();
+      let text = abilityText ? clean(abilityText) : '';
+      const m = text.match(/^([^:]{2,60}):\s*([\s\S]+)$/);
+      if (m) { title = m[1].trim(); text = m[2].trim(); }
+      const key = idFor(title);
+      if (!reg.defs.has(key)) {
+        const def = { Key: key, DisplayName: title };
+        if (text) {
+          if (!reg.abilityTitles.has(title)) { unitAbilities.push({ Title: title, Text: text }); reg.abilityTitles.add(title); }
+          def.GrantsAbilities = [title];
+          def.TagName = title;
+        }
+        reg.defs.set(key, def);
+      }
+      if (cost) reg.defs.get(key).Cost = cost;
+      return key;
+    }
+    function optionItems(o) {
+      const items = weaponItems(o.weapons);
+      if (o.ability) items.push(wargearKey(String(o.ability).match(/^([^:]{2,60}):/) ? o.name : o.name, 0, o.ability));
+      else if (!items.length) items.push(wargearKey(o.name, 0, null));
+      if (o.pts > 0) {
+        const k = items[0];
+        if (!reg.defs.has(k)) reg.defs.set(k, { Key: k });
+        reg.defs.get(k).Cost = o.pts;
+      }
+      return uniq(items);
+    }
+    const defaultItems = m => Array.isArray(m.default) ? weaponItems(m.default) : [];
+    function initialOption(g) {
+      const opts = g.options || [];
+      let o = opts.find(x => x.id === g.default);
+      if (!o) {
+        const rep = String(g.name || '').match(/^replace\s+(.+)$/i);
+        if (rep) o = opts.find(x => normName(x.name) === normName(rep[1]));
+      }
+      if (!o && g.default !== 'none' && (g.min || 0) >= 1 && !g.toggle) o = opts[0];
+      return o || null;
+    }
+    const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+    function groupOptions(g, modelMax) {
+      const init = initialOption(g);
+      const initItems = init ? optionItems(init) : [];
+      const choices = [];
+      for (const o of g.options || []) {
+        if (init && o === init) continue;
+        const items = optionItems(o);
+        if (!items.length || (init && sameSet(items, initItems))) continue;
+        if (!choices.some(c => sameSet(c.Items, items))) choices.push({ Items: items });
+      }
+      const unitMaxes = (g.options || []).map(o => o.unitMax).filter(x => x != null);
+      let max;
+      if (unitMaxes.length && unitMaxes.length === (g.options || []).length) max = Math.max(...unitMaxes);
+      else if (!init && modelMax <= 1) max = Math.max(1, g.max || 1);
+      const opt = choices.length ? { Options: choices } : null;
+      if (opt) {
+        if (init) opt.Replaces = initItems;
+        if (max != null && max > 0) opt.Max = max;
+      }
+      return { initItems, option: opt };
+    }
+
+    // model compositions
+    const compositions = [];
+    const statlines = [];
+    const statSig = new Map();
+    const unitKwLower = new Set(keywords.map(lower).concat(factionKws.map(lower)));
+
+    function statlineFor(model) {
+      const s = model.stats || u.stats || {};
+      let inv = unitInvul;
+      for (const [who, v] of Object.entries(invulByModel)) if (normName(model.name).includes(who) || who.includes(normName(model.name))) inv = v;
+      const stats = [
+        { Id: 'M', Value: String(s.M ?? '-') }, { Id: 'T', Value: String(s.T ?? '-') },
+        { Id: 'Sv', Value: String(s.SV ?? s.Sv ?? '-') }, { Id: 'W', Value: String(s.W ?? '-') },
+        { Id: 'LD', Value: String(s.LD ?? s.Ld ?? '-') }, { Id: 'OC', Value: String(s.OC ?? '-') },
+      ].map(x => ({ Id: x.Id, Value: x.Value.trim() || '-' }));
+      if (inv) stats.push({ Id: 'InSv', Value: inv });
+      const base = baseFor(u, model.name);
+      const sig = JSON.stringify([stats, base]);
+      if (!statSig.has(sig)) {
+        let name = String(model.name).trim();
+        if (statlines.some(x => x.StatName === name)) name = `${name} (${statlines.length + 1})`;
+        const sl = { StatName: name, Stats: stats, Features: 'None' };
+        if (base) sl.BaseInfo = base;
+        statlines.push(sl);
+        statSig.set(sig, name);
+      }
+      return statSig.get(sig);
+    }
+    function modelKeywords(model) {
+      return uniq((model.keywords || []).filter(k => !/^faction:/i.test(k) && !unitKwLower.has(lower(k))).map(k => String(k).trim()));
+    }
+    function addComposition(name, model, min, max, initial, options) {
+      let modelName = String(name).trim();
+      if (compositions.some(c => c.ModelName === modelName)) modelName = `${modelName} (${compositions.length + 1})`;
+      // drop options that collide (same Replaces, overlapping but different choices)
+      const kept = [];
+      for (const o of options) {
+        const clash = kept.find(k => sameSet(k.Replaces || [], o.Replaces || []) && JSON.stringify(k) !== JSON.stringify(o));
+        if (clash) {
+          o.Options = o.Options.filter(c => !clash.Options.some(cc => sameSet(cc.Items, c.Items)));
+          if (!o.Options.length) continue;
+        }
+        kept.push(o);
+      }
+      compositions.push({
+        Limit: { Min: Math.max(0, min | 0), Max: Math.max(min | 0, max | 0) },
+        ModelName: modelName,
+        StatlineRef: statlineFor(model),
+        Keywords: modelKeywords(model),
+        Wargear: [{ InitialWargear: uniq(initial), Options: kept }],
+      });
+    }
+    function convertLeaf(m, min, max) {
+      const initial = defaultItems(m);
+      const options = [];
+      for (const g of m.groups || []) {
+        const r = groupOptions(g, max);
+        initial.push(...r.initItems);
+        if (r.option) options.push(r.option);
+      }
+      addComposition(m.name, m, min ?? m.min, max ?? m.max, initial, options);
+    }
+    function tryMergeVariants(container) {
+      const kids = container.models || [];
+      if (kids.length < 2 || kids.some(k => k.isGroup)) return false;
+      const parsed = kids.map(k => String(k.name).match(/^(.+?)\s+w\/\s+(.+)$/));
+      if (parsed.some(p => !p)) return false;
+      const base = parsed[0][1];
+      if (parsed.some(p => lower(p[1]) !== lower(base))) return false;
+      const sigs = uniq(kids.map(k => JSON.stringify(k.stats || u.stats || {})));
+      if (sigs.length > 1) return false;
+      const primary = kids.reduce((a, b) => ((b.max || 0) > (a.max || 0) ? b : a), kids[0]);
+      const initial = defaultItems(primary);
+      const sharedGroupNames = new Set((primary.groups || []).map(g => g.name).filter(n => kids.every(k => (k.groups || []).some(g => g.name === n))));
+      const options = [];
+      for (const g of primary.groups || []) {
+        const r = groupOptions(g, container.max);
+        initial.push(...r.initItems);
+        if (r.option) {
+          const cap = (container.capGroups || []).find(c => lower(c.name) === lower(g.name));
+          if (cap && cap.max) r.option.Max = cap.max;
+          options.push(r.option);
+        }
+      }
+      for (const k of kids) {
+        if (k === primary) continue;
+        const kmax = Math.max(1, k.max || 1);
+        const groupResults = (k.groups || []).filter(g => !sharedGroupNames.has(g.name)).map(g => groupOptions(g, kmax));
+        const kItems = uniq(defaultItems(k).concat(...groupResults.map(r => r.initItems)));
+        const out = initial.filter(x => !kItems.includes(x));
+        const inn = kItems.filter(x => !initial.includes(x));
+        if (inn.length) options.push({ Max: kmax, Replaces: out.length ? out : undefined, Options: [{ Items: inn }] });
+        for (const r of groupResults) {
+          if (!r.option) continue;
+          const keep = inn.filter(x => !r.initItems.includes(x));
+          r.option.Options = r.option.Options.map(c => ({ Items: uniq(c.Items.concat(keep)) }));
+          r.option.Replaces = out.length ? out : (r.option.Replaces || undefined);
+          r.option.Max = kmax;
+          options.push(r.option);
+        }
+      }
+      for (const o of options) if (o.Replaces === undefined) delete o.Replaces;
+      const nm = String(container.name || base).replace(/^\s*\d+\s*[-–]\s*\d+\s*/, '').replace(/^\s*\d+\s*/, '').trim() || base;
+      addComposition(nm, { ...primary, name: nm }, container.min, container.max, initial, options);
+      return true;
+    }
+    for (const m of u.models || []) {
+      if (m.isGroup) {
+        if (!tryMergeVariants(m)) {
+          const kids = m.models || [];
+          for (const k of kids) {
+            if (k.isGroup) { for (const kk of k.models || []) convertLeaf(kk); continue; }
+            const kmax = Math.min(k.max ?? m.max, m.max ?? k.max);
+            convertLeaf(k, k.min, kmax);
+          }
+        }
+      } else convertLeaf(m);
+    }
+    if (!compositions.length) {
+      addComposition(unitName, { name: unitName, stats: u.stats, keywords: u.keywords }, 1, 1, [], []);
+      warnings.push('sin modelos; se crea uno genérico');
+    }
+
+    // points
+    const points = convertPoints(u, ctx, compositions);
+
+    const unit = {
+      Id: id,
+      Faction: (u.armyRules || []).join(', ') || undefined,
+      Flags: flags,
+      UnitComposition: { ModelCompositions: compositions, WargearDefinitions: [...reg.defs.values()] },
+      UnitAbilities: unitAbilities,
+      LeaderInfo: leaderInfo,
+      Infos: infos,
+      SpecialAbility: special || undefined,
+      Keywords: keywords,
+      CoreAbilities: uniq(coreAbilities),
+      FactionKeywords: factionKws,
+      StatLines: statlines,
+      Weapons: [
+        reg.ranged.length ? { Id: 'RANGED WEAPONS', DisplayName: 'Ranged Weapons', Weapons: reg.ranged } : null,
+        reg.melee.length ? { Id: 'MELEE WEAPONS', DisplayName: 'Melee Weapons', Weapons: reg.melee } : null,
+      ].filter(Boolean),
+      Upgrades: [],
+      Points: points,
+    };
+    if (u.enhancements === false && keywords.some(k => /^character$/i.test(k))) unit.Flags |= 4;
+    for (const k of Object.keys(unit)) if (unit[k] === undefined) delete unit[k];
+    if (warnings.length) log.warn(`${ctx.rosterName}.${id}: ${warnings.join('; ')}`);
+    return unit;
+  }
+
+  function convertPoints(u, ctx, compositions) {
+    const total = compositions.reduce((a, c) => [a[0] + c.Limit.Min, a[1] + c.Limit.Max], [0, 0]);
+    const chapterPts = ctx.chapterPoints && u.ptsByChapter && u.ptsByChapter[ctx.chapterPoints];
+    const tiers = (chapterPts && chapterPts.ptsTiers) || u.ptsTiers;
+    let base = [];
+    if (Array.isArray(tiers) && tiers.length) base = tiers.map(([n, c]) => ({ ModelCount: n, Cost: c }));
+    else {
+      const table = (chapterPts && chapterPts.ptsTable) || u.ptsTable || [];
+      if (table.length) {
+        base = table.map((t, i) => {
+          const next = table[i + 1];
+          let n = next ? next.minModels - 1 : Math.max(total[1], t.minModels);
+          n = Math.max(n, total[0], 1);
+          return { ModelCount: n, Cost: t.pts };
+        });
+      } else if (u.basePts != null) base = [{ ModelCount: Math.max(1, total[0]), Cost: u.basePts }];
+    }
+    base = base.filter(p => p.ModelCount > 0 && p.Cost >= 0);
+    // de-duplicate ModelCount
+    const seen = new Map();
+    for (const p of base) if (!seen.has(p.ModelCount)) seen.set(p.ModelCount, p);
+    base = [...seen.values()];
+    if (!base.length) { ctx.log.warn(`${ctx.rosterName}.${upper(u.name)}: sin puntos, se pone 0`); base = [{ ModelCount: Math.max(1, total[0]), Cost: 0 }]; }
+
+    const copies = !chapterPts && Array.isArray(u.ptsCopies) ? u.ptsCopies : null;
+    if (copies && copies.length > 1) {
+      const out = [];
+      let prevTo = 0;
+      for (const c of copies) {
+        const unitCount = c.to != null ? c.to : prevTo + 1;
+        for (const [n, cost] of c.t || []) out.push({ UnitCount: unitCount, ModelCount: n, Cost: cost });
+        prevTo = c.to != null ? c.to : unitCount;
+      }
+      if (out.length && out.every(p => p.ModelCount > 0)) return out;
+    }
+    return base;
+  }
+
+  // ---------- detachments ----------
+  function phaseOf(when) {
+    const w = lower(when);
+    if (/your opponent/.test(w) || /opponent['’]s/.test(w)) return 'opponent';
+    if (/\byour\b/.test(w)) return 'friendly';
+    return 'any';
+  }
+  function convertStratagem(s, detName) {
+    const type = String(s.type || 'Stratagem').trim();
+    const st = {
+      Name: String(s.name).trim(),
+      Category: `${upper(detName)} - ${upper(type)}`,
+      CPCost: parseInt(s.cp, 10) || 0,
+      Phase: phaseOf(s.when),
+      When: clean(s.when) || 'Unknown',
+      Target: clean(s.target) || undefined,
+      Effect: clean(s.effect) || 'Unknown',
+    };
+    if (s.restrictions) st.Restrictions = clean(s.restrictions);
+    if (st.Target === undefined) delete st.Target;
+    return st;
+  }
+  function convertEnhancement(e, kwIndex, log, rosterName) {
+    const desc = clean(e.desc);
+    const enh = {
+      Name: String(e.name).trim(),
+      Description: desc,
+      Cost: Number(e.pts) || 0,
+      Features: e.upgrade ? 'Upgrade' : 'None',
+      RequiredUnitNames: [], RequiredKeywords: [], RequiredOneOfKeywords: [], ExcludedKeywords: [], RequiredAbilities: [],
+    };
+    const m = desc.match(/^(.{1,120}?)\s+(?:model|unit)s?\s+only\b/i);
+    if (m) {
+      let phrase = m[1];
+      const exc = phrase.match(/\(excluding ([^)]+)\)/i) || desc.match(/^[^.]*\(excluding ([^)]+)\)/i);
+      phrase = phrase.replace(/\([^)]*\)/g, '').trim();
+      const parts = phrase.split(/\s*(?:,|\bor\b|\/)\s*/i).map(p => p.trim()).filter(Boolean);
+      const resolved = parts.map(p => kwIndex.get(lower(p)));
+      if (resolved.length && resolved.every(Boolean)) {
+        if (resolved.length === 1) enh.RequiredKeywords = [resolved[0]];
+        else enh.RequiredOneOfKeywords = uniq(resolved);
+      } else if (parts.length === 1) {
+        // multi-word: try "FACTION KEYWORD" style -> require each known word group
+        const words = parts[0].split(/\s+/);
+        for (let cut = words.length - 1; cut > 0; cut--) {
+          const a = kwIndex.get(lower(words.slice(0, cut).join(' '))), b = kwIndex.get(lower(words.slice(cut).join(' ')));
+          if (a && b) { enh.RequiredKeywords = uniq([a, b]); break; }
+        }
+      }
+      if (exc) {
+        const ex = exc[1].split(/\s*(?:,|\bor\b|\band\b|\/)\s*/i).map(p => kwIndex.get(lower(p.trim()))).filter(Boolean);
+        enh.ExcludedKeywords = uniq(ex);
+      }
+    }
+    return enh;
+  }
+  function convertDetachment(name, d, enhancements, kwIndex, log, rosterName) {
+    const det = {
+      Name: upper(name),
+      Cost: Number(d.dp) || 1,
+      Rule: { Title: upper(d.ruleName || name), Text: clean(d.rule) },
+      Stratagems: (d.stratagems || []).map(s => convertStratagem(s, name)),
+      Enhancements: enhancements.map(e => convertEnhancement(e, kwIndex, log, rosterName)),
+      Effects: [],
+    };
+    const fds = [d.fd, d.fdAlt].filter(Boolean).map(upper);
+    if (fds.length) det.ForceDispositions = uniq(fds);
+    return det;
+  }
+  function armyRulesOf(detData) {
+    const ar = detData && detData._armyRule;
+    if (!ar) return [];
+    let text = clean(ar.rule);
+    for (const p of ar.parts || []) text += `\n\n${String(p.name).trim()}: ${clean(p.desc)}`;
+    return [{ Title: upper(ar.name), Text: text.trim() }];
+  }
+
+  // ---------- version ----------
+  // WarOrgan only compares the "minor" and "build" parts and build is an Int32, so:
+  // build = YYMMDDHHm (UTC, m = tens of minutes). Several releases per day keep increasing.
+  function versionBuild(now, minBuild) {
+    const pad = n => String(n).padStart(2, '0');
+    const b = Number(`${String(now.getUTCFullYear()).slice(2)}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${Math.floor(now.getUTCMinutes() / 10)}`);
+    return Math.max(b, minBuild || 0);
+  }
+
+  // ---------- README inside the ZIP (attribution and legal notice) ----------
+  function buildReadme({ main, legends, titans, info }) {
+    return `# Warhammer 40,000 11th Edition for War Organ (IRONBUILT community data)
+
+Unofficial dataset, version ${info.Version}, generated ${info.PublishDate}.
+
+## Attribution
+
+This dataset is adapted from **the IRONBUILT community dataset**:
+https://github.com/IRONBUILT-LLC/ironbuilt-data
+
+- Main: ${main.id || 'wh40k-11e'} ${main.version || '?'} (rules revision ${main.rulesRevision || '?'}${main.rulesTitle ? ', ' + main.rulesTitle : ''})
+${legends ? `- Legends: ${legends.version || '?'}\n` : ''}${titans ? `- Titans: ${titans.version || '?'}\n` : ''}
+Credit belongs to the players who report and correct that data. Their contribution log:
+https://github.com/IRONBUILT-LLC/ironbuilt-data/blob/main/contributions/CONTRIBUTIONS.md
+IRONBUILT describes its datasets as built from BSData (https://github.com/BSData).
+
+## Changes made
+
+The data was modified automatically: converted to the War Organ dataset format; units split into the
+previous War Organ faction files; names recased; wargear options, points, leaders and enhancement
+restrictions restructured; leader references to missing units removed. Faction names, colours,
+categories, allies, core ability texts and core stratagems come from the data previously shipped with
+War Organ (1.2.21.0). Conversion errors are not IRONBUILT's responsibility.
+
+## Licence
+
+IRONBUILT offers the community's own contribution (compilation, structure, identifiers, corrections)
+under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). Its LICENSE file marks
+that licence as proposed and pending review. To the extent that this dataset adapts that contribution,
+it is shared under the same licence: https://creativecommons.org/licenses/by-sa/4.0/
+If you share or adapt it, keep this attribution, state your changes and use the same licence.
+It is provided "as is", without warranties of any kind.
+
+That licence does NOT cover any Games Workshop property, nor the material taken from War Organ.
+
+## Intellectual property
+
+Warhammer, Warhammer 40,000, Games Workshop, Citadel and all associated names, marks, logos, characters,
+units, factions, rules and points values are trademarks and/or copyright of Games Workshop Limited, used
+without permission and with no claim of ownership. Non-commercial fan project for personal use.
+
+This dataset is not published, sponsored, licensed or endorsed by, or affiliated with, Games Workshop
+Limited, IRONBUILT, IRONBUILT LLC, its contributors, BSData or War Organ.
+
+## Aviso (resumen en español)
+
+Dataset no oficial, sin ánimo de lucro y para uso personal, adaptado automáticamente de "the IRONBUILT
+community dataset". La aportación de esa comunidad se comparte bajo CC BY-SA 4.0: si lo redistribuyes,
+mantén esta atribución, indica tus cambios y usa la misma licencia. Esa licencia no cubre la propiedad
+intelectual de Games Workshop. Sin relación ni respaldo de Games Workshop, IRONBUILT, BSData ni War Organ.
+Se ofrece tal cual, sin garantías.
+`;
+  }
+
+  // ---------- main ----------
+  function convert(sources, style, options = {}) {
+    const opts = { useCodex: true, includeLegends: true, ...options };
+    const log = makeLog();
+    const { main, legends, titans } = sources;
+    if (!main || !main.factions) throw new Error('Falta el JSON principal de IRONBUILT (wh40k-11e.json).');
+    const casing = style.WargearIdCasing || {};
+    const plan = buildPlan(opts);
+    const rosters = []; // { file, roster }
+    const styleFactions = new Map(style.Factions.map(f => [f.Name, f]));
+
+    const allyRule = (factionName, allyKeyword) => {
+      const f = styleFactions.get(factionName);
+      return f && (f.Allies || []).find(a => a.FactionKeyword === allyKeyword);
+    };
+    const matchesRule = (unit, rule) => {
+      const kws = unit.Keywords.concat(unit.FactionKeywords, [unit.Id]);
+      const has = k => kws.some(x => lower(x) === lower(k));
+      if (rule.AffectedUnitsFilter && !rule.AffectedUnitsFilter.some(n => lower(n) === lower(unit.Id))) return false;
+      if (rule.AllKeywordFilter && !rule.AllKeywordFilter.every(has)) return false;
+      if (rule.AnyKeywordFilter && !rule.AnyKeywordFilter.some(has)) return false;
+      if (rule.ExcludeKeywordFilter && rule.ExcludeKeywordFilter.some(has)) return false;
+      return true;
+    };
+
+    function keywordIndex(ibUnits) {
+      const idx = new Map();
+      for (const u of ibUnits) for (const k of u.keywords || []) {
+        const kk = String(k).replace(/^faction:\s*/i, '').trim();
+        if (!idx.has(lower(kk))) idx.set(lower(kk), FACTION_KEYWORD_ALIASES[lower(kk)] || kk);
+      }
+      return idx;
+    }
+    function convertUnits(ibUnits, rosterName, extra = {}) {
+      const out = [];
+      const armyRuleNames = new Set(extra.armyRuleNames || []);
+      for (const u of ibUnits) {
+        try {
+          const unit = convertUnit(u, { ...extra, log, casing, rosterName, armyRuleNames });
+          let id = unit.Id, n = 1;
+          while (out.some(x => x.Id === id)) { n++; id = `${unit.Id} (${n})`; }
+          if (id !== unit.Id) log.warn(`${rosterName}: unidad duplicada '${unit.Id}' renombrada a '${id}'.`);
+          unit.Id = id;
+          out.push(unit);
+        } catch (err) {
+          log.error(`${rosterName}.${upper(u && u.name)}: no se pudo convertir (${err.message}).`);
+        }
+      }
+      return out;
+    }
+    function detachmentsFor(ibFaction, filter, rosterName) {
+      const F = main.factions[ibFaction];
+      const kwIndex = keywordIndex(F.data.units || []);
+      const out = [];
+      for (const [name, d] of Object.entries(F.detData || {})) {
+        if (name.startsWith('_') || !d || typeof d !== 'object') continue;
+        if (filter && !filter(d)) continue;
+        const enh = (F.data.enhancements || []).filter(e => lower(e.detachment) === lower(name));
+        out.push(convertDetachment(name, d, enh, kwIndex, log, rosterName));
+      }
+      return out;
+    }
+    const legendsUnits = (ibFaction) => (opts.includeLegends && legends && legends.factions && legends.factions[ibFaction] && legends.factions[ibFaction].units) || [];
+    const push = (file, roster) => {
+      if (!roster.Units.length) { log.warn(`${file}: sin unidades, no se incluye.`); return; }
+      rosters.push({ file, roster });
+    };
+
+    for (const p of plan) {
+      if (p.kind === 'simple') {
+        const F = main.factions[p.ib];
+        if (!F) { log.error(`IRONBUILT no tiene la facción '${p.ib}'.`); continue; }
+        const armyRules = armyRulesOf(F.detData);
+        const arNames = armyRules.map(a => lower(a.Title));
+        const units = convertUnits(F.data.units || [], p.name, { armyRuleNames: arNames });
+        const roster = { Name: p.name, Units: units, Detachments: detachmentsFor(p.ib, null, p.name), ArmyRules: armyRules };
+        push(`${p.name}.json`, roster);
+        if (p.name === 'Imperial Agents') push('Imperial Agents Allies.json', { Name: p.name, Units: clone(units), Detachments: [], ArmyRules: [] });
+        const lu = legendsUnits(p.ib);
+        if (lu.length) push(`${p.name} Legends.json`, { Name: p.name, Units: convertUnits(lu, `${p.name} Legends`, { armyRuleNames: arNames }), Detachments: [], ArmyRules: [] });
+      } else if (p.kind === 'sm') {
+        const F = main.factions[p.ib];
+        if (!F) { log.error(`IRONBUILT no tiene la facción '${p.ib}'.`); continue; }
+        const armyRules = armyRulesOf(F.detData);
+        const arNames = armyRules.map(a => lower(a.Title));
+        const isCodex = p.chapter === 'Codex';
+        const own = (F.data.units || []).filter(u => squash(u.chapter || 'Codex') === squash(p.chapter));
+        const ownUnits = convertUnits(own, p.name, { armyRuleNames: arNames, chapterKeyword: isCodex ? null : p.chapter });
+        let units = ownUnits;
+        let dets = detachmentsFor(p.ib, d => squash(d.chapter || 'Codex') === squash(p.chapter), p.name);
+        if (p.big) {
+          const rule = allyRule(p.name, 'Adeptus Astartes') || {};
+          const includeRules = rule.UnitIncludeRules && rule.UnitIncludeRules.length ? rule.UnitIncludeRules : [{}];
+          const ownIds = new Set(ownUnits.map(u => u.Id));
+          const generic = (F.data.units || []).filter(u => squash(u.chapter || 'Codex') === 'codex');
+          const genUnits = convertUnits(generic, p.name, { armyRuleNames: arNames, chapterPoints: p.chapter })
+            .filter(u => !ownIds.has(u.Id));
+          const copies = [];
+          for (const u of genUnits) {
+            const r = includeRules.find(rr => matchesRule(u, rr));
+            if (!r) continue;
+            if (r.AddedKeywords) u.Keywords = uniq(u.Keywords.concat(r.AddedKeywords));
+            if (r.RemovedKeywords) u.Keywords = u.Keywords.filter(k => !ciIncludes(r.RemovedKeywords, k));
+            copies.push(u);
+          }
+          units = ownUnits.concat(copies);
+          dets = detachmentsFor(p.ib, d => squash(d.chapter || 'Codex') === 'codex', p.name).concat(dets);
+        }
+        push(`${p.name}.json`, { Name: p.name, Units: units, Detachments: dets, ArmyRules: armyRules });
+        const lu = legendsUnits(p.ib).filter(u => squash(u.chapter || 'Codex') === squash(p.chapter));
+        if (lu.length) push(`${p.name} Legends.json`, { Name: p.name, Units: convertUnits(lu, `${p.name} Legends`, { armyRuleNames: arNames, chapterKeyword: isCodex ? null : p.chapter }), Detachments: [], ArmyRules: [] });
+      } else if (p.kind === 'titans') {
+        const T = titans && titans.factions && titans.factions['Adeptus Titanicus'];
+        if (!T) { log.warn('No hay datos de titanes; se omite Adeptus Titanicus.'); continue; }
+        const armyRules = armyRulesOf(T.detData);
+        const tu = (T.data && T.data.units) || T.titans || [];
+        const units = convertUnits(tu, p.name, { armyRuleNames: armyRules.map(a => lower(a.Title)) });
+        for (const u of units) if (!u.FactionKeywords.some(k => lower(k) === 'adeptus titanicus')) u.FactionKeywords.push('Adeptus Titanicus');
+        push(`${p.name}.json`, { Name: p.name, Units: units, Detachments: [], ArmyRules: armyRules });
+      }
+    }
+
+    // ----- definition (old look) -----
+    const presentRosterFiles = new Set(rosters.map(r => r.file.replace(/\.json$/, '')));
+    const factions = clone(style.Factions).filter(f => {
+      if (presentRosterFiles.has(f.Name)) return true;
+      log.warn(`Facción '${f.Name}' sin datos en IRONBUILT: se quita del dataset.`);
+      return false;
+    });
+    const allDetNames = new Set(rosters.flatMap(r => r.roster.Detachments.map(d => d.Name)));
+    const rosterNameFor = kw => (factions.find(f => lower(f.FactionKeyword) === lower(kw)) || factions.find(f => lower(f.Name) === lower(kw)) || { Name: kw }).Name;
+    for (const f of factions) {
+      if (!f.Allies) continue;
+      f.Allies = f.Allies.filter(a => {
+        if (!presentRosterFiles.has(rosterNameFor(a.FactionKeyword))) { log.warn(`${f.Name}: aliado '${a.FactionKeyword}' sin roster, se quita.`); return false; }
+        if (a.AllowedDetachments) {
+          const fuzzy = s => lower(s).split(/[^a-z0-9]+/).filter(Boolean).map(w => w.replace(/s$/, '')).join(' ');
+          a.AllowedDetachments = a.AllowedDetachments.map(d => allDetNames.has(d) ? d : ([...allDetNames].find(x => fuzzy(x) === fuzzy(d)) || d));
+          const ok = a.AllowedDetachments.filter(d => allDetNames.has(d));
+          const gone = a.AllowedDetachments.filter(d => !allDetNames.has(d));
+          if (gone.length) log.warn(`${f.Name}: el aliado '${a.FactionKeyword}' pedía destacamentos que ya no existen (${gone.join(', ')}).`);
+          if (!ok.length) { log.warn(`${f.Name}: se quita el aliado '${a.FactionKeyword}' (ninguno de sus destacamentos existe).`); return false; }
+          a.AllowedDetachments = ok;
+        }
+        return true;
+      });
+      // empty-object include rules are "remaining units" markers: keep them as {}.
+    }
+    // make sure every unit is obtainable with its faction keywords
+    for (const { file, roster } of rosters) {
+      const f = factions.find(x => x.Name === roster.Name);
+      if (!f) continue;
+      const kws = [f.FactionKeyword, ...(f.AdditionalFactionKeywords || []), ...roster.Detachments.flatMap(d => d.AdditionalFactionKeywords || [])];
+      for (const u of roster.Units) if (!u.FactionKeywords.some(k => kws.includes(k))) {
+        const hit = u.FactionKeywords.map(k => kws.find(x => lower(x) === lower(k))).find(Boolean);
+        u.FactionKeywords = uniq(u.FactionKeywords.concat(hit || f.FactionKeyword));
+      }
+    }
+    // leader references: keep only names that exist somewhere in the dataset
+    const allIds = new Set(rosters.flatMap(r => r.roster.Units.map(u => u.Id)));
+    let droppedLeads = 0;
+    for (const { roster } of rosters) for (const u of roster.Units) if (u.LeaderInfo) {
+      const before = u.LeaderInfo.UnitNames.length;
+      u.LeaderInfo.UnitNames = u.LeaderInfo.UnitNames.filter(n => allIds.has(n));
+      droppedLeads += before - u.LeaderInfo.UnitNames.length;
+      if (!u.LeaderInfo.UnitNames.length && !u.LeaderInfo.AttachableByKeyword) delete u.LeaderInfo;
+    }
+    if (droppedLeads) log.info(`Se han quitado ${droppedLeads} referencias de líder a unidades que no existen en el dataset.`);
+
+    const sizeNames = { 1000: 'Incursion', 2000: 'Strike Force', 3000: 'Onslaught' };
+    const definition = {
+      Features: 'All',
+      Factions: factions,
+      CoreAbilities: clone(style.CoreAbilities || []),
+      WeaponAbilities: clone(style.WeaponAbilities || []),
+      CoreStratagems: clone(style.CoreStratagems || []),
+      BattleSizeDefinitions: (style.BattleSizeDefinitions || []).map(b => ({ Name: b.Name || sizeNames[b.PointsTotal] || `${b.PointsTotal} points`, PointsTotal: b.PointsTotal, DetachmentPoints: b.DetachmentPoints | 0, EnhancementLimit: b.EnhancementLimit | 0, UnitLimit: b.UnitLimit | 0 })),
+      CategoryKeywords: [],
+    };
+
+    const now = opts.now || new Date();
+    const build = versionBuild(now, opts.minBuild);
+    const info = { Id: DATASET_ID, Version: `1.3.${build}.0`, DataSetFormatVersion: 1, PublishDate: now.toISOString() };
+    const readme = buildReadme({ main, legends: opts.includeLegends ? legends : null, titans, info });
+    const result = { info, definition, rosters, readme, log };
+    validate(result);
+    return result;
+  }
+
+  // ---------- validation (port of WarOrgan.Data.BuildDataset rules) ----------
+  function validate(res) {
+    const { definition, rosters, log } = res;
+    const err = m => log.error(m), warn = m => log.warn(m);
+    const uniqCheck = (vals, ctx, ci) => { const seen = new Set(); for (const v of vals) { const k = ci ? lower(v) : v; if (seen.has(k)) err(`${ctx}: duplicado "${v}".`); seen.add(k); } };
+    uniqCheck(definition.Factions.map(f => f.Name), 'Nombres de facción', true);
+    uniqCheck(definition.Factions.map(f => f.FactionKeyword), 'Keywords de facción', true);
+    uniqCheck(rosters.map(r => r.file), 'Ficheros de roster', true);
+    for (const f of definition.Factions) {
+      if (!/^#[0-9a-fA-F]{6}$/.test(f.MainColor) || !/^#[0-9a-fA-F]{6}$/.test(f.DarkColor)) err(`${f.Name}: color no válido.`);
+      const main = rosters.filter(r => r.file === `${f.Name}.json`);
+      if (main.length !== 1) err(`${f.Name}: debe haber exactamente un roster principal (hay ${main.length}).`);
+      const kws = new Set([f.FactionKeyword, ...(f.AdditionalFactionKeywords || [])]);
+      for (const r of rosters.filter(r => r.roster.Name === f.Name)) {
+        for (const d of r.roster.Detachments) for (const k of d.AdditionalFactionKeywords || []) kws.add(k);
+        for (const u of r.roster.Units) if (!u.FactionKeywords.some(k => kws.has(k))) err(`${r.roster.Name}.${u.Id}: unidad inalcanzable con las keywords de la facción.`);
+      }
+    }
+    for (const r of rosters) if (!definition.Factions.some(f => f.Name === r.roster.Name)) err(`Roster '${r.roster.Name}' no registrado en la definición.`);
+    const fileNames = new Set(rosters.map(r => r.file.replace(/\.json$/, '')));
+    const detNames = new Set(rosters.flatMap(r => r.roster.Detachments.map(d => d.Name)));
+    const rosterNameFor = kw => (definition.Factions.find(f => lower(f.FactionKeyword) === lower(kw)) || definition.Factions.find(f => lower(f.Name) === lower(kw)) || { Name: kw }).Name;
+    for (const a of definition.Factions.flatMap(f => f.Allies || [])) {
+      if (!fileNames.has(rosterNameFor(a.FactionKeyword))) err(`Aliado desconocido '${a.FactionKeyword}'.`);
+      for (const d of a.AllowedDetachments || []) if (!detNames.has(d)) err(`Destacamento de aliado desconocido '${d}'.`);
+    }
+    const coreRx = definition.CoreAbilities.map(a => new RegExp(a.Regex, 'i'));
+    const weapRx = definition.WeaponAbilities.map(a => { try { return new RegExp(a.Regex, 'i'); } catch { return null; } }).filter(Boolean);
+    const allIds = new Set(rosters.flatMap(r => r.roster.Units.map(u => u.Id)));
+    const missingCore = new Map(), missingWeap = new Map();
+    for (const { roster } of rosters) {
+      uniqCheck(roster.Units.map(u => u.Id), `${roster.Name} unidades`);
+      for (const u of roster.Units) {
+        const ctx = `${roster.Name}.${u.Id}`;
+        // points
+        if (!u.Points.length) err(`${ctx}: sin puntos.`);
+        if (u.Points.some(p => p.Cost < 0 || p.ModelCount <= 0 || (p.UnitCount != null && p.UnitCount <= 0))) err(`${ctx}: puntos no válidos.`);
+        if (u.Points.some(p => p.UnitCount != null) && u.Points.some(p => p.UnitCount == null)) err(`${ctx}: UnitCount mezclado.`);
+        const mc = u.UnitComposition.ModelCompositions;
+        uniqCheck(mc.map(m => m.ModelName), `${ctx} modelos`);
+        if (!mc.length) err(`${ctx}: sin modelos.`);
+        for (const m of mc) {
+          if (m.Limit && (m.Limit.Min < 0 || m.Limit.Max < m.Limit.Min)) err(`${ctx}.${m.ModelName}: límites no válidos.`);
+          for (const k of m.Keywords) if (ciIncludes(u.Keywords, k)) err(`${ctx}.${m.ModelName}: keyword de modelo repetida '${k}'.`);
+          if (m.Wargear.length > 1 && m.Wargear.some(w => w.Options.length)) err(`${ctx}.${m.ModelName}: varios sets de equipo.`);
+        }
+        // statlines
+        if (!u.StatLines.length) err(`${ctx}: sin perfiles.`);
+        uniqCheck(u.StatLines.map(s => s.StatName), `${ctx} perfiles`);
+        const matched = new Set();
+        for (const m of mc) { const s = u.StatLines.find(x => x.StatName === m.StatlineRef); if (!s) err(`${ctx}.${m.ModelName}: StatlineRef desconocido.`); else matched.add(s); }
+        for (const s of u.StatLines) { if (!matched.has(s)) err(`${ctx}: perfil sin usar '${s.StatName}'.`); if (s.Stats.some(x => !String(x.Value || '').trim())) err(`${ctx}: estadística vacía.`); }
+        // weapons & wargear
+        uniqCheck(u.Weapons.map(w => w.Id), `${ctx} sets de armas`);
+        const weapons = u.Weapons.flatMap(w => w.Weapons);
+        const weaponIds = new Set(weapons.map(w => w.Id));
+        const defs = u.UnitComposition.WargearDefinitions;
+        uniqCheck(defs.map(d => d.Key), `${ctx} definiciones de equipo`);
+        const known = new Set([...weaponIds, ...defs.map(d => d.Key)]);
+        const abilityTitles = new Set(u.UnitAbilities.concat(u.Infos, (u.SpecialAbility && u.SpecialAbility.Sections) || []).map(a => a.Title));
+        for (const d of defs) {
+          for (const g of d.GrantsWeapons || []) if (!weaponIds.has(g)) err(`${ctx}: '${d.Key}' da un arma desconocida '${g}'.`);
+          for (const g of d.GrantsAbilities || []) if (!abilityTitles.has(g)) err(`${ctx}: '${d.Key}' da una habilidad desconocida '${g}'.`);
+        }
+        const selectable = new Set();
+        for (const m of mc) for (const w of m.Wargear) {
+          for (const i of w.InitialWargear) { selectable.add(i); if (!known.has(i)) err(`${ctx}.${m.ModelName}: equipo inicial desconocido '${i}'.`); }
+          for (const o of w.Options) {
+            if (!o.Options.length || o.Max <= 0 || o.PerXModels <= 0) err(`${ctx}: opción de equipo vacía o no válida.`);
+            for (const i of o.Replaces || []) if (!known.has(i)) err(`${ctx}.${m.ModelName}: reemplaza algo desconocido '${i}'.`);
+            const seen = new Set();
+            for (const c of o.Options) {
+              if (!c.Items.length) err(`${ctx}.${m.ModelName}: elección vacía.`);
+              for (const i of c.Items) { selectable.add(i); if (!known.has(i)) err(`${ctx}.${m.ModelName}: equipo desconocido '${i}'.`); }
+              const key = [...c.Items].sort().join('\u001f');
+              if (seen.has(key)) err(`${ctx}.${m.ModelName}: elecciones duplicadas.`);
+              seen.add(key);
+            }
+          }
+          // CheckForMatchingOptions
+          for (let i = 0; i < w.Options.length; i++) for (let j = i + 1; j < w.Options.length; j++) {
+            const a = w.Options[i], b = w.Options[j];
+            if (!a.Replaces) continue;
+            const sameRep = JSON.stringify([...(a.Replaces || [])].sort()) === JSON.stringify([...(b.Replaces || [])].sort());
+            if (!sameRep || JSON.stringify(a) === JSON.stringify(b)) continue;
+            if (a.Options.some(c => b.Options.some(cc => JSON.stringify([...c.Items].sort()) === JSON.stringify([...cc.Items].sort())))) err(`${ctx}: opciones de equipo que se solapan.`);
+          }
+        }
+        for (const d of defs) if (selectable.has(d.Key)) for (const g of d.GrantsWeapons || []) selectable.add(g);
+        for (const w of weapons) if (w.Flags !== 'NeverFilter' && !selectable.has(w.Id)) err(`${ctx}: arma no seleccionable '${w.Id}'.`);
+        for (const w of weapons) if (!w.Id || w.Id !== w.Id.trim()) err(`${ctx}: id de arma no válido.`);
+        // leader
+        if (u.LeaderInfo) {
+          for (const n of u.LeaderInfo.UnitNames) if (!allIds.has(n)) err(`${ctx}: líder de unidad desconocida '${n}'.`);
+          for (const a of u.LeaderInfo.Abilities || []) if (!abilityTitles.has(a.AbilityId)) err(`${ctx}: habilidad de líder desconocida '${a.AbilityId}'.`);
+        }
+        // reg abilities (warnings: the app only uses them for pop-up descriptions)
+        for (const c of u.CoreAbilities) if (!coreRx.some(r => r.test(c))) missingCore.set(c, (missingCore.get(c) || 0) + 1);
+        for (const w of weapons) for (const k of String(w.Keywords || '').split(',').map(s => s.trim()).filter(Boolean)) if (!weapRx.some(r => r.test(k.replace(/^\[|\]$/g, '')))) missingWeap.set(k, (missingWeap.get(k) || 0) + 1);
+      }
+    }
+    if (missingCore.size) warn(`Habilidades básicas sin descripción (${missingCore.size}): ${[...missingCore.keys()].slice(0, 25).join(', ')}${missingCore.size > 25 ? '…' : ''}`);
+    if (missingWeap.size) warn(`Habilidades de arma sin descripción (${missingWeap.size}): ${[...missingWeap.keys()].slice(0, 25).join(', ')}${missingWeap.size > 25 ? '…' : ''}`);
+    res.missing = { core: [...missingCore.keys()], weapon: [...missingWeap.keys()] };
+    log.info(`Validados ${rosters.length} rosters y ${rosters.reduce((a, r) => a + r.roster.Units.length, 0)} unidades.`);
+  }
+
+  // ---------- output files ----------
+  function toFiles(res) {
+    const enc = obj => JSON.stringify(obj, null, 2);
+    const files = [
+      { name: 'DataSetInfo.json', text: enc(res.info) },
+      { name: 'DataSetDefinition.json', text: enc(res.definition) },
+      ...res.rosters.map(r => ({ name: r.file, text: enc(r.roster) })),
+      { name: 'README.md', text: res.readme },
+    ];
+    return files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+
+  // ---------- zip writer (deflate via CompressionStream when available) ----------
+  const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  async function deflateRaw(bytes) {
+    if (typeof CompressionStream === 'undefined') return null;
+    const cs = new CompressionStream('deflate-raw');
+    const stream = new Blob([bytes]).stream().pipeThrough(cs);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function makeZip(files) {
+    const te = new TextEncoder();
+    const chunks = [], central = [];
+    let offset = 0;
+    const d = new Date();
+    const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    for (const f of files) {
+      const name = te.encode(f.name);
+      const data = typeof f.text === 'string' ? te.encode(f.text) : f.bytes;
+      const crc = crc32(data);
+      const comp = await deflateRaw(data);
+      const method = comp && comp.length < data.length ? 8 : 0;
+      const body = method === 8 ? comp : data;
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true);
+      local.setUint16(8, method, true); local.setUint16(10, dosTime, true); local.setUint16(12, dosDate, true);
+      local.setUint32(14, crc, true); local.setUint32(18, body.length, true); local.setUint32(22, data.length, true);
+      local.setUint16(26, name.length, true); local.setUint16(28, 0, true);
+      chunks.push(new Uint8Array(local.buffer), name, body);
+      const cen = new DataView(new ArrayBuffer(46));
+      cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true);
+      cen.setUint16(10, method, true); cen.setUint16(12, dosTime, true); cen.setUint16(14, dosDate, true);
+      cen.setUint32(16, crc, true); cen.setUint32(20, body.length, true); cen.setUint32(24, data.length, true);
+      cen.setUint16(28, name.length, true); cen.setUint32(42, offset, true);
+      central.push(new Uint8Array(cen.buffer), name);
+      offset += 30 + name.length + body.length;
+    }
+    const cenSize = central.reduce((a, c) => a + c.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
+    return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+  }
+
+  root.IronbuiltToWarOrgan = { convert, validate, toFiles, makeZip, versionBuild, DATASET_ID, _internal: { clean, parseBase, convertUnit, buildPlan } };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

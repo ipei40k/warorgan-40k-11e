@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IRONBUILT → WarOrgan</title>
+<style>
+  :root { --bg:#14171c; --panel:#1d2128; --line:#2c323c; --text:#e6e8eb; --muted:#9aa3ad; --accent:#0070D9; --ok:#3fb27f; --warn:#d9a23a; --err:#e05b5b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:980px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 22px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  label { display:flex; gap:8px; align-items:flex-start; margin:6px 0; cursor:pointer; }
+  label small { color:var(--muted); display:block; }
+  input[type=file] { color:var(--muted); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; border:0; border-radius:7px; padding:10px 18px; cursor:pointer; background:var(--accent); color:#fff; font-weight:600; }
+  button.secondary { background:#2e3540; }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { margin-top:12px; color:var(--muted); min-height:1.5em; }
+  .files { display:none; margin-top:10px; padding-left:26px; }
+  .files.on { display:block; }
+  .files div { margin:6px 0; }
+  .chips { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:6px; }
+  .chip { display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:6px; font-size:13px; color:#fff; }
+  .chip span { margin-left:auto; opacity:.75; font-variant-numeric:tabular-nums; }
+  #summary { display:none; }
+  .stats { display:flex; gap:22px; flex-wrap:wrap; margin-bottom:12px; }
+  .stats b { font-size:22px; display:block; }
+  .stats div { color:var(--muted); font-size:13px; }
+  #log { max-height:300px; overflow:auto; font:12px/1.5 Consolas, monospace; background:#101318; border-radius:6px; padding:10px; white-space:pre-wrap; }
+  .l-warn { color:var(--warn); } .l-error { color:var(--err); } .l-info { color:var(--muted); }
+  ol { padding-left:20px; margin:0; } li { margin:4px 0; }
+  code { background:#101318; padding:1px 5px; border-radius:4px; }
+  a { color:#6db3f2; }
+  .note { color:var(--muted); font-size:13px; margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>IRONBUILT → WarOrgan</h1>
+  <p class="sub">Convierte los datos de 40k 11ª de IRONBUILT en un dataset <code>.zip</code> para WarOrgan, con las facciones, colores, categorías y aliados de los JSON antiguos de WarOrgan (1.2.21).</p>
+
+  <section>
+    <h2>1. Origen de los datos</h2>
+    <label><input type="radio" name="src" value="web" checked> <span>Descargar lo último de IRONBUILT<small>Lee el manifest público de GitHub (IRONBUILT-LLC/ironbuilt-data) y comprueba el sha256 de cada fichero.</small></span></label>
+    <label><input type="radio" name="src" value="local"> <span>Usar ficheros que ya tengo<small>wh40k-11e.json (obligatorio), wh40k-11e-legends.json y wh40k-11e-titans.json (opcionales).</small></span></label>
+    <div class="files" id="files">
+      <div>Principal: <input type="file" id="fMain" accept=".json"></div>
+      <div>Legends: <input type="file" id="fLeg" accept=".json"></div>
+      <div>Titanes: <input type="file" id="fTit" accept=".json"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Opciones</h2>
+    <label><input type="checkbox" id="oCodex" checked> <span>Usar el Codex nuevo de Marines Espaciales y Custodes<small>Si lo desmarcas se usan los índices anteriores que IRONBUILT aún mantiene.</small></span></label>
+    <label><input type="checkbox" id="oLegends" checked> <span>Incluir Legends<small>Como antes: un fichero «Facción Legends.json» por facción.</small></span></label>
+    <label><input type="checkbox" id="oTitans" checked> <span>Incluir Adeptus Titanicus</span></label>
+  </section>
+
+  <section>
+    <h2>3. Convertir</h2>
+    <div class="row">
+      <button id="go">Convertir y descargar ZIP</button>
+      <button id="again" class="secondary" disabled>Descargar otra vez</button>
+    </div>
+    <div id="status"></div>
+  </section>
+
+  <section id="summary">
+    <h2>Resultado</h2>
+    <div class="stats" id="stats"></div>
+    <div class="chips" id="chips"></div>
+    <h2 style="margin-top:16px">Registro</h2>
+    <div id="log"></div>
+  </section>
+
+  <section>
+    <h2>Cómo cargarlo en WarOrgan</h2>
+    <ol>
+      <li>En WarOrgan, abre la gestión de datasets y elige <b>Import from file</b>.</li>
+      <li>Selecciona el <code>.zip</code> tal cual, sin descomprimir.</li>
+      <li>El dataset se llama <code>Warhammer 40k 11th</code>, igual que el antiguo, así que tus listas guardadas vuelven a aparecer.</li>
+    </ol>
+    <p class="note">Para cargarlo por URL, sube el .zip a un sitio con enlace directo (por ejemplo un release de GitHub) y pega ese enlace como Data Source. Cada vez que conviertas, la versión sube (1.3.AAMMDDHHm.0, con la decena de minuto), así WarOrgan detecta la actualización.</p>
+  </section>
+
+  <section>
+    <h2>Aviso legal y créditos</h2>
+    <p class="note"><b>Proyecto de fans no oficial</b>, sin ánimo de lucro y para uso personal. Sin relación ni respaldo de Games Workshop Limited, IRONBUILT, IRONBUILT LLC, sus colaboradores, BSData ni War Organ.</p>
+    <p class="note"><b>Games Workshop.</b> Warhammer, Warhammer 40,000 y todos los nombres, marcas, unidades, reglas y puntos asociados son marcas o propiedad intelectual de Games Workshop Limited. Ninguna licencia de las que siguen da derechos sobre ello.</p>
+    <p class="note"><b>Datos.</b> Adaptados de <a href="https://github.com/IRONBUILT-LLC/ironbuilt-data" target="_blank" rel="noopener">the IRONBUILT community dataset</a>, que según IRONBUILT se construye a partir de BSData. La aportación de su comunidad se ofrece bajo <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> (licencia que IRONBUILT marca como propuesta, pendiente de revisión). Créditos: <a href="https://github.com/IRONBUILT-LLC/ironbuilt-data/blob/main/contributions/CONTRIBUTIONS.md" target="_blank" rel="noopener">registro de colaboradores</a>.</p>
+    <p class="note"><b>Cambios.</b> Los datos se convierten al formato de War Organ: se reparten por facciones, se ajustan nombres y se reestructuran equipo, puntos, líderes y mejoras. Los errores de conversión no son responsabilidad de IRONBUILT.</p>
+    <p class="note"><b>Si compartes el ZIP</b>, mantén la atribución y el README que lleva dentro, indica tus cambios y usa la misma licencia CC BY-SA 4.0.</p>
+    <p class="note"><b>War Organ.</b> Nombres de facción, colores, aliados y textos básicos proceden de los datos 1.2.21 que incluía la app, para los que no consta licencia. Las reglas de validación vienen de WarOrgan.Data (MIT, © 2026 zenchovey); el texto de la licencia está en el código de esta página.</p>
+    <p class="note">Se ofrece tal cual, sin garantías.</p>
+  </section>
+</main>
+
+<script type="application/json" id="style-data">/*__STYLE__*/</script>
+<script>
+/*__CORE__*/
+</script>
+<script>
+(() => {
+  const MANIFEST = 'https://raw.githubusercontent.com/IRONBUILT-LLC/ironbuilt-data/main/manifest.json';
+  const STYLE = JSON.parse(document.getElementById('style-data').textContent);
+  const $ = id => document.getElementById(id);
+  const status = t => { $('status').textContent = t; };
+  let lastZip = null, lastName = '';
+
+  document.querySelectorAll('input[name=src]').forEach(r => r.addEventListener('change', () => {
+    $('files').classList.toggle('on', document.querySelector('input[name=src]:checked').value === 'local');
+  }));
+
+  async function sha256(buf) {
+    const h = await crypto.subtle.digest('SHA-256', buf);
+    return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function fetchDataset(manifest, id) {
+    const d = manifest.datasets.find(x => x.id === id);
+    if (!d) return null;
+    status(`Descargando ${d.name} (${(d.bytes / 1e6).toFixed(1)} MB)…`);
+    const res = await fetch(d.url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`No se pudo descargar ${id} (HTTP ${res.status}).`);
+    const buf = await res.arrayBuffer();
+    if (d.sha256 && (await sha256(buf)) !== d.sha256) throw new Error(`El sha256 de ${id} no coincide con el manifest.`);
+    return JSON.parse(new TextDecoder().decode(buf));
+  }
+  const readFile = input => input.files[0] ? input.files[0].text().then(t => JSON.parse(t)) : Promise.resolve(null);
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  function showSummary(res) {
+    const units = res.rosters.reduce((a, r) => a + r.roster.Units.length, 0);
+    const dets = res.rosters.reduce((a, r) => a + r.roster.Detachments.length, 0);
+    const errs = res.log.count('error'), warns = res.log.count('warn');
+    $('stats').innerHTML = [
+      [res.definition.Factions.length, 'facciones'], [res.rosters.length, 'ficheros'], [units, 'unidades'],
+      [dets, 'destacamentos'], [errs, 'errores'], [warns, 'avisos'], [res.info.Version, 'versión'],
+    ].map(([n, l]) => `<div><b>${n}</b>${l}</div>`).join('');
+    const per = name => res.rosters.filter(r => r.roster.Name === name).reduce((a, r) => a + r.roster.Units.length, 0);
+    $('chips').innerHTML = res.definition.Factions.map(f =>
+      `<div class="chip" style="background:linear-gradient(90deg, ${f.MainColor}, ${f.DarkColor})">${f.Name}<span>${per(f.Name)}</span></div>`).join('');
+    $('log').innerHTML = res.log.entries.map(e => `<div class="l-${e.level}">${e.level === 'error' ? '✖' : e.level === 'warn' ? '⚠' : '·'} ${e.m.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</div>`).join('');
+    $('summary').style.display = 'block';
+  }
+
+  $('go').addEventListener('click', async () => {
+    $('go').disabled = true;
+    try {
+      let main, legends, titans;
+      const useLeg = $('oLegends').checked, useTit = $('oTitans').checked;
+      if (document.querySelector('input[name=src]:checked').value === 'web') {
+        status('Leyendo el manifest de IRONBUILT…');
+        const manifest = await (await fetch(MANIFEST, { cache: 'no-store' })).json();
+        main = await fetchDataset(manifest, 'wh40k-11e');
+        if (useLeg) legends = await fetchDataset(manifest, 'wh40k-11e-legends');
+        if (useTit) titans = await fetchDataset(manifest, 'wh40k-11e-titans');
+      } else {
+        status('Leyendo ficheros…');
+        [main, legends, titans] = await Promise.all([readFile($('fMain')), useLeg ? readFile($('fLeg')) : null, useTit ? readFile($('fTit')) : null]);
+        if (!main) throw new Error('Falta el fichero principal wh40k-11e.json.');
+      }
+      if (!main.factions || main.game !== 'wh40k') throw new Error('El fichero principal no parece un dataset de 40k de IRONBUILT.');
+      status('Convirtiendo…');
+      await new Promise(r => setTimeout(r, 30));
+      const res = IronbuiltToWarOrgan.convert({ main, legends, titans }, STYLE, { useCodex: $('oCodex').checked, includeLegends: useLeg });
+      showSummary(res);
+      if (res.log.count('error')) {
+        status(`Hay ${res.log.count('error')} errores de validación: WarOrgan rechazaría el dataset. Revisa el registro.`);
+        return;
+      }
+      status('Creando el ZIP…');
+      lastZip = await IronbuiltToWarOrgan.makeZip(IronbuiltToWarOrgan.toFiles(res));
+      lastName = `WarOrgan 40k 11th IRONBUILT ${res.info.Version}.zip`;
+      download(lastZip, lastName);
+      $('again').disabled = false;
+      status(`Listo: ${lastName} (${(lastZip.size / 1e6).toFixed(2)} MB). Impórtalo en WarOrgan con «Import from file».`);
+    } catch (err) {
+      status('Error: ' + err.message);
+      console.error(err);
+    } finally {
+      $('go').disabled = false;
+    }
+  });
+  $('again').addEventListener('click', () => lastZip && download(lastZip, lastName));
+})();
+</script>
+</body>
+</html>

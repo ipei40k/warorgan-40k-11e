@@ -1,0 +1,79 @@
+name: Dataset de War Organ
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"   # cada 30 minutos; solo publica si IRONBUILT ha cambiado
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Generar aunque no haya cambios (y sin comparar con la versión anterior)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["src/**", "data/**", ".github/workflows/dataset.yml"]
+
+permissions:
+  contents: write            # publicar releases y guardar state/last-build.json
+
+concurrency:
+  group: dataset
+  cancel-in-progress: false
+
+env:
+  KEEP_RELEASES: "30"        # las releases más antiguas se borran
+
+jobs:
+  dataset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main          # siempre el último estado guardado, también en ejecuciones en cola
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Comprobar, convertir y validar
+        id: build
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: node src/build.js
+
+      - name: Publicar la release
+        if: steps.build.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          SOURCE: ${{ steps.build.outputs.source }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          unzip -tq "$ZIP"
+          gh release create "$TAG" "$ZIP" NOTICE.md LICENSE-DATA.md --target main --latest \
+            --title "40k 11ª · $TAG (IRONBUILT $SOURCE)" --notes-file dist/release-notes.md
+
+      # Este commit recuerda la última versión y mantiene activo el repositorio
+      # (GitHub desactiva los horarios tras 60 días sin actividad).
+      - name: Guardar el estado
+        if: steps.build.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state upstream
+          git commit -m "Dataset $TAG"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Borrar releases antiguas
+        if: steps.build.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[].tagName' \
+            | { grep -E '^v1\.3\.' || true; } \
+            | tail -n +$(( KEEP_RELEASES + 1 )) \
+            | while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
