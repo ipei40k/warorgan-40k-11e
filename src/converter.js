@@ -28,6 +28,17 @@
 
   const DATASET_ID = 'Warhammer 40k 11th';
 
+  // Groups of the unit list, in order. WarOrgan puts units without any of these under "Other".
+  // Keywords are case-sensitive and each one must exist in some unit.
+  const CATEGORIES = [
+    ['Epic Hero', 'Epic Heroes'], ['Character', 'Characters'], ['Battleline', 'Battleline'],
+    ['Dedicated Transport', 'Dedicated Transports'], ['Infantry', 'Infantry'], ['Mounted', 'Mounted'],
+    ['Beast', 'Beasts'], ['Swarm', 'Swarms'], ['Monster', 'Monsters'], ['Vehicle', 'Vehicles'],
+    ['Fortification', 'Fortifications'],
+  ];
+  const CATEGORY_ALIASES = { beasts: 'Beast', swarms: 'Swarm', fortifications: 'Fortification' };
+  // Same spelling everywhere for the keywords used as categories.
+  const categoryKeyword = k => CATEGORY_ALIASES[lower(k)] || (CATEGORIES.find(([c]) => lower(c) === lower(k)) || [k])[0];
   // ---------- small helpers ----------
   const lower = s => String(s ?? '').trim().toLowerCase();
   const upper = s => String(s ?? '').trim().toUpperCase();
@@ -126,7 +137,7 @@
       factionKws = uniq([...factionKws, ctx.chapterKeyword]);
       keywords = keywords.filter(k => lower(k) !== lower(ctx.chapterKeyword));
     }
-    keywords = uniq(keywords);
+    keywords = uniq(keywords.map(categoryKeyword));
     factionKws = uniq(factionKws);
 
     // abilities
@@ -819,7 +830,7 @@ Se ofrece tal cual, sin garantías.
       WeaponAbilities: clone(style.WeaponAbilities || []),
       CoreStratagems: clone(style.CoreStratagems || []),
       BattleSizeDefinitions: (style.BattleSizeDefinitions || []).map(b => ({ Name: b.Name || sizeNames[b.PointsTotal] || `${b.PointsTotal} points`, PointsTotal: b.PointsTotal, DetachmentPoints: b.DetachmentPoints | 0, EnhancementLimit: b.EnhancementLimit | 0, UnitLimit: b.UnitLimit | 0 })),
-      CategoryKeywords: [],
+      CategoryKeywords: CATEGORIES.filter(([k]) => rosters.some(r => r.roster.Units.some(u => u.Keywords.includes(k)))).map(([Keyword, CategoryDisplayName]) => ({ Keyword, CategoryDisplayName })),
     };
 
     const now = opts.now || new Date();
@@ -849,6 +860,12 @@ Se ofrece tal cual, sin garantías.
         for (const u of r.roster.Units) if (!u.FactionKeywords.some(k => kws.has(k))) err(`${r.roster.Name}.${u.Id}: unidad inalcanzable con las keywords de la facción.`);
       }
     }
+    // categories: without them every unit ends up under "Other"
+    const catKws = definition.CategoryKeywords.map(c => c.Keyword);
+    for (const k of ['Epic Hero', 'Character', 'Battleline', 'Infantry', 'Vehicle']) if (!catKws.includes(k)) err(`Falta la categoría '${k}'.`);
+    uniqCheck(catKws, 'Categorías', true);
+    const uncategorised = rosters.flatMap(r => r.roster.Units.filter(u => !u.Keywords.some(k => catKws.includes(k))).map(u => `${r.roster.Name}.${u.Id}`));
+    if (uncategorised.length) (uncategorised.length > 50 ? err : log.info)(`Unidades en "Other" (${uncategorised.length}): ${uncategorised.slice(0, 10).join(', ')}`);
     for (const r of rosters) if (!definition.Factions.some(f => f.Name === r.roster.Name)) err(`Roster '${r.roster.Name}' no registrado en la definición.`);
     const fileNames = new Set(rosters.map(r => r.file.replace(/\.json$/, '')));
     const detNames = new Set(rosters.flatMap(r => r.roster.Detachments.map(d => d.Name)));
