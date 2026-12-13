@@ -39,6 +39,23 @@
   const CATEGORY_ALIASES = { beasts: 'Beast', swarms: 'Swarm', fortifications: 'Fortification' };
   // Same spelling everywhere for the keywords used as categories.
   const categoryKeyword = k => CATEGORY_ALIASES[lower(k)] || (CATEGORIES.find(([c]) => lower(c) === lower(k)) || [k])[0];
+
+  // Extra costs printed in the official Munitorum Field Manual (v1.7) that the IRONBUILT data does not carry.
+  // Only used while IRONBUILT has no cost of its own for that item.
+  // item + cost: "per <item>" cost. model: models that carry the item, when IRONBUILT does not list it as gear.
+  // extraModel + cost: models added on top of the unit size, at that cost each.
+  const OFFICIAL_COSTS = [
+    { unit: 'VICTRIX HONOUR GUARD', item: 'Banner of Macragge', cost: 15, model: /ancient/i },
+    { unit: 'THUNDERWOLF CAVALRY', item: 'Storm Shield', cost: 10 },
+    { unit: 'WOLF GUARD TERMINATORS', item: 'Storm Shield', cost: 10 },
+    { unit: 'DEATHWING TERMINATOR SQUAD', item: 'Chainfist', cost: 5 },
+    { unit: 'IRONSTRIDER BALLISTARII', item: 'Twin cognis lascannon', cost: 5 },
+    { unit: 'FIELD ORDNANCE BATTERY', item: 'Bombast field gun', cost: 10 },
+    { unit: 'KRIEG HEAVY WEAPONS SQUAD', item: 'Krieg heavy flamer', cost: 5 },
+    { unit: 'PURGATION SQUAD', item: 'Psycannon', cost: 5 },
+    { unit: 'PATHFINDER TEAM', item: 'Ion rifle', cost: 5 },
+    { unit: 'WOLF GUARD HEADTAKERS', extraModel: /hunting wol/i, cost: 10 },
+  ];
   // ---------- small helpers ----------
   const lower = s => String(s ?? '').trim().toLowerCase();
   const upper = s => String(s ?? '').trim().toUpperCase();
@@ -277,18 +294,26 @@
       if (cost) reg.defs.get(key).Cost = cost;
       return key;
     }
-    function optionItems(o) {
+    function rawOptionItems(o) {
       const items = weaponItems(o.weapons);
-      if (o.ability) items.push(wargearKey(String(o.ability).match(/^([^:]{2,60}):/) ? o.name : o.name, 0, o.ability));
+      if (o.ability) items.push(wargearKey(o.name, 0, o.ability));
       else if (!items.length) items.push(wargearKey(o.name, 0, null));
-      if (o.pts > 0) {
-        const k = items[0];
-        if (!reg.defs.has(k)) reg.defs.set(k, { Key: k });
-        reg.defs.get(k).Cost = o.pts;
-      }
       return uniq(items);
     }
-    const defaultItems = m => Array.isArray(m.default) ? weaponItems(m.default) : [];
+    const costKeys = new Map(); // paid option -> { key, bundle }
+    function optionItems(o) {
+      const plan = costKeys.get(o);
+      return plan && plan.bundle ? [plan.key] : rawOptionItems(o);
+    }
+    // gear fixed to a model: weapons plus items without a weapon profile (shields, banners...)
+    const defaultItems = m => uniq([
+      ...(Array.isArray(m.default) ? weaponItems(m.default) : []),
+      ...(m.wargearAbilities || []).filter(a => a && a.name).map(a => wargearKey(a.name, 0, a.desc ? `${a.name}: ${a.desc}` : null)),
+    ]);
+    const setCost = (key, cost) => {
+      if (!reg.defs.has(key)) reg.defs.set(key, { Key: key });
+      reg.defs.get(key).Cost = cost;
+    };
     function initialOption(g) {
       const opts = g.options || [];
       let o = opts.find(x => x.id === g.default);
@@ -320,6 +345,86 @@
         if (max != null && max > 0) opt.Max = max;
       }
       return { initItems, option: opt };
+    }
+
+    // Extra costs. WarOrgan charges per item, IRONBUILT per option: the cost goes to an item that only
+    // appears in options of that cost. When there is none, the whole option becomes one item.
+    const official = OFFICIAL_COSTS.filter(c => c.unit === id);
+    const isOfficial = key => official.some(c => c.item && lower(c.item) === lower(key));
+    const everyOption = [];
+    (function planCosts() {
+      const leaves = [];
+      const collect = ms => { for (const m of ms || []) m.isGroup ? collect(m.models) : leaves.push(m); };
+      collect(u.models);
+      if (!leaves.some(m => (m.groups || []).some(g => (g.options || []).some(o => o.pts > 0)))) return;
+      const free = new Set();
+      for (const m of leaves) {
+        defaultItems(m).forEach(i => free.add(i));
+        for (const g of m.groups || []) {
+          const init = initialOption(g);
+          for (const o of (g.options || []).slice().sort((a, b) => (b === init) - (a === init))) {
+            const items = rawOptionItems(o);
+            everyOption.push({ o, items, cost: o.pts > 0 ? o.pts : 0 });
+            if (!(o.pts > 0)) items.forEach(i => free.add(i));
+          }
+        }
+      }
+      const paid = everyOption.filter(p => p.cost);
+      const usable = (k, cost) => (!free.has(k) || isOfficial(k)) && paid.every(p => !p.items.includes(k) || (p.cost === cost && !costKeys.has(p.o)));
+      for (;;) {
+        let best = null;
+        for (const p of paid) if (!costKeys.has(p.o)) for (const k of p.items) if (usable(k, p.cost)) {
+          const score = paid.filter(q => q.items.includes(k)).length + (isOfficial(k) ? 1000 : 0);
+          if (!best || score > best.score) best = { k, cost: p.cost, score };
+        }
+        if (!best) break;
+        for (const p of paid) if (p.items.includes(best.k)) costKeys.set(p.o, { key: best.k });
+        setCost(best.k, best.cost);
+      }
+      for (const p of paid) if (!costKeys.has(p.o)) {
+        const title = String(p.o.name).trim();
+        let key = idFor(title), n = 1;
+        const taken = k => reg.byKey.has(lower(k)) || (reg.defs.has(k) && reg.defs.get(k).Cost !== p.cost);
+        while (taken(key)) key = `${idFor(title)} [${++n}]`;
+        const weapons = p.items.filter(i => reg.byKey.has(lower(i)));
+        const abilities = uniq(p.items.flatMap(i => (reg.defs.get(i) && reg.defs.get(i).GrantsAbilities) || []));
+        const def = { Key: key, DisplayName: title, Cost: p.cost };
+        if (weapons.length) def.GrantsWeapons = weapons;
+        if (abilities.length) { def.GrantsAbilities = abilities; def.TagName = abilities[0]; }
+        reg.defs.set(key, def);
+        costKeys.set(p.o, { key, bundle: true });
+      }
+    })();
+    function applyOfficialCosts() {
+      const isLegends = / Legends$/.test(ctx.rosterName);
+      for (const c of official) {
+        if (c.extraModel) {
+          const extra = compositions.filter(x => c.extraModel.test(x.ModelName));
+          extra.forEach(x => { x.UpgradeCost = c.cost; });
+          if (!extra.length && !isLegends) warnings.push(`coste oficial sin aplicar (${c.extraModel})`);
+          continue;
+        }
+        const used = compositions.flatMap(x => x.Wargear.flatMap(w => w.InitialWargear.concat(w.Options.flatMap(o => o.Options.flatMap(i => i.Items)))));
+        let key = used.find(k => lower(k) === lower(c.item));
+        if (!key && c.model) {
+          const bearers = compositions.filter(x => c.model.test(x.ModelName));
+          if (bearers.length) {
+            key = wargearKey(c.item, 0, null);
+            const title = [...reg.abilityTitles].find(t => lower(t) === lower(c.item));
+            if (title) Object.assign(reg.defs.get(key), { GrantsAbilities: [title], TagName: title });
+            for (const b of bearers) for (const w of b.Wargear) w.InitialWargear.push(key);
+          }
+        }
+        if (!key) { if (!isLegends) warnings.push(`coste oficial sin aplicar (${c.item})`); continue; }
+        if (!(reg.defs.get(key) && reg.defs.get(key).Cost)) setCost(key, c.cost);
+      }
+    }
+    function checkCosts() {
+      for (const { o, cost } of everyOption) {
+        const items = optionItems(o);
+        const got = items.reduce((a, i) => a + ((reg.defs.get(i) && reg.defs.get(i).Cost) || 0), 0);
+        if (got !== cost && !items.some(isOfficial)) log.error(`${ctx.rosterName}.${id}: '${o.name}' debería costar ${cost} y cuesta ${got}.`);
+      }
     }
 
     // model compositions
@@ -445,8 +550,11 @@
       warnings.push('sin modelos; se crea uno genérico');
     }
 
+    applyOfficialCosts();
+    checkCosts();
+
     // points
-    const points = convertPoints(u, ctx, compositions);
+    const points = convertPoints(u, ctx, compositions.filter(c => c.UpgradeCost == null));
 
     const unit = {
       Id: id,
@@ -476,7 +584,7 @@
 
   function convertPoints(u, ctx, compositions) {
     const total = compositions.reduce((a, c) => [a[0] + c.Limit.Min, a[1] + c.Limit.Max], [0, 0]);
-    const chapterPts = ctx.chapterPoints && u.ptsByChapter && u.ptsByChapter[ctx.chapterPoints];
+    const chapterPts = (ctx.allied && u.ptsAllied) || (ctx.chapterPoints && u.ptsByChapter && u.ptsByChapter[ctx.chapterPoints]);
     const tiers = (chapterPts && chapterPts.ptsTiers) || u.ptsTiers;
     let base = [];
     if (Array.isArray(tiers) && tiers.length) base = tiers.map(([n, c]) => ({ ModelCount: n, Cost: c }));
@@ -498,8 +606,8 @@
     base = [...seen.values()];
     if (!base.length) { ctx.log.warn(`${ctx.rosterName}.${upper(u.name)}: sin puntos, se pone 0`); base = [{ ModelCount: Math.max(1, total[0]), Cost: 0 }]; }
 
-    const copies = !chapterPts && Array.isArray(u.ptsCopies) ? u.ptsCopies : null;
-    if (copies && copies.length > 1) {
+    const copies = (chapterPts || u).ptsCopies;
+    if (Array.isArray(copies) && copies.length > 1) {
       const out = [];
       let prevTo = 0;
       for (const c of copies) {
@@ -619,7 +727,8 @@ IRONBUILT describes its datasets as built from BSData (https://github.com/BSData
 
 The data was modified automatically: converted to the War Organ dataset format; units split into the
 previous War Organ faction files; names recased; wargear options, points, leaders and enhancement
-restrictions restructured; leader references to missing units removed. Faction names, colours,
+restrictions restructured; leader references to missing units removed. A few extra wargear and model costs
+missing from the IRONBUILT data follow the official Munitorum Field Manual v1.7. Faction names, colours,
 categories, allies, core ability texts and core stratagems come from the data previously shipped with
 War Organ (1.2.21.0). Conversion errors are not IRONBUILT's responsibility.
 
@@ -730,7 +839,7 @@ Se ofrece tal cual, sin garantías.
         const units = convertUnits(F.data.units || [], p.name, { armyRuleNames: arNames });
         const roster = { Name: p.name, Units: units, Detachments: detachmentsFor(p.ib, null, p.name), ArmyRules: armyRules };
         push(`${p.name}.json`, roster);
-        if (p.name === 'Imperial Agents') push('Imperial Agents Allies.json', { Name: p.name, Units: clone(units), Detachments: [], ArmyRules: [] });
+        if (p.name === 'Imperial Agents') push('Imperial Agents Allies.json', { Name: p.name, Units: convertUnits(F.data.units || [], 'Imperial Agents Allies', { armyRuleNames: arNames, allied: true }), Detachments: [], ArmyRules: [] });
         const lu = legendsUnits(p.ib);
         if (lu.length) push(`${p.name} Legends.json`, { Name: p.name, Units: convertUnits(lu, `${p.name} Legends`, { armyRuleNames: arNames }), Detachments: [], ArmyRules: [] });
       } else if (p.kind === 'sm') {
