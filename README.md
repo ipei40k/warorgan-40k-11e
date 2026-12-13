@@ -37,6 +37,12 @@ El equipo de pago sale de IRONBUILT. Unos pocos costes que sus datos no traen (p
 siguen el Munitorum Field Manual oficial v1.7 y están en `OFFICIAL_COSTS`, dentro de `src/converter.js`. Solo se usan
 mientras IRONBUILT no tenga un coste propio, y hay que revisarlos a mano cuando cambien los puntos oficiales.
 
+## Compatibilidad con tus listas
+
+War Organ guarda en cada lista solo los nombres de unidades, miniaturas y equipo; los puntos los calcula con los datos
+instalados. Por eso el conversor reutiliza los nombres de los datos antiguos (`Units` en `data/warorgan-style.json`) y
+une en una sola línea las variantes de equipo de una misma miniatura, con el tamaño mínimo real de la escuadra.
+
 ## Ficheros
 
 | Ruta | Contenido |

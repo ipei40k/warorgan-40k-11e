@@ -20,7 +20,7 @@ repository grants any right to that material.**
 | --- | --- | --- |
 | Units, points, detachments and rules data (in the release ZIPs) | [the IRONBUILT community dataset](https://github.com/IRONBUILT-LLC/ironbuilt-data) | CC BY-SA 4.0 for the community's own contribution only. See [LICENSE-DATA.md](LICENSE-DATA.md) |
 | Copies in `upstream/` (licence, notice, contribution log) | the same repository, unmodified | their own |
-| `data/warorgan-style.json`: faction names, colours, categories, allies, core ability texts, core stratagems, item name casing | data 1.2.21.0 previously shipped with [War Organ](https://warorgan.com) | No licence is stated for this data; it is **not** covered by the licences here |
+| `data/warorgan-style.json`: faction names, colours, categories, allies, core ability texts, core stratagems, spelling of unit, model and gear names | data 1.2.21.0 previously shipped with [War Organ](https://warorgan.com) | No licence is stated for this data; it is **not** covered by the licences here |
 | Dataset format and validation rules | [WarOrgan.Data](https://github.com/PendulumPower/WarOrgan.Data.40k11e) | MIT, © 2026 zenchovey. See [LICENSE](LICENSE) |
 | Converter and automation code | this repository | MIT. See [LICENSE](LICENSE) |
 

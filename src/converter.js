@@ -65,6 +65,42 @@
   const normName = s => lower(s).replace(/[’‘`]/g, "'").replace(/\s+/g, ' ');
   const squash = s => lower(s).replace(/[^a-z0-9]/g, '');
 
+  // ---------- names of the previous War Organ data ----------
+  // Saved lists only store unit, model and gear names. Reusing the old spelling keeps those lists working.
+  const tokens = s => normName(s).replace(/\bw\//g, ' with ').replace(/&/g, ' and ').replace(/[^a-z0-9' ]+/g, ' ')
+    .split(/\s+/).filter(Boolean).map(w => w.replace(/'s$/, '').replace(/'/g, '').replace(/lves$/, 'lf').replace(/(.{2,}[^s])s$/, '$1'));
+  const tokenKey = s => tokens(s).join(' ');
+  function oldNames(style) {
+    const units = style.Units || {};
+    const exact = new Map(), loose = new Map();
+    for (const name of Object.keys(units)) {
+      exact.set(normName(name), name);
+      const k = tokenKey(name);
+      loose.set(k, loose.has(k) ? null : name);
+    }
+    const find = name => exact.get(normName(name)) || loose.get(tokenKey(name)) || null;
+    return { id: name => find(name) || upper(name), unit: name => units[find(name)] || { models: [], gear: [] } };
+  }
+  // new model names -> old ones: same words first, then the closest name that contains (or is contained in) the new one
+  function matchModels(names, old) {
+    const pairs = [];
+    const variant = s => /\sw\/|\swith\s|\(/i.test(s);
+    names.forEach((n, i) => old.forEach((o, j) => {
+      const a = tokens(n), b = tokens(o);
+      if (normName(n) === normName(o)) pairs.push([0, i, j]);
+      else if (a.join(' ') === b.join(' ')) pairs.push([0.5, i, j]);
+      else if (names.length > 1 && variant(n) !== variant(o)) return;
+      else if (a.length && b.length && (a.every(x => b.includes(x)) || b.every(x => a.includes(x)))) pairs.push([Math.abs(a.length - b.length) || 0.7, i, j]);
+    }));
+    pairs.sort((x, y) => x[0] - y[0]);
+    const out = new Map(), used = new Set();
+    let gap = 0;
+    for (const [d, i, j] of pairs) if (!out.has(i) && !used.has(j)) { out.set(i, old[j]); used.add(j); gap += d > 0.5 ? d : 0; }
+    return { out, gap };
+  }
+  // the same unit could have different model names in each old faction file: take the set that fits best
+  const bestModels = (names, sets) => sets.map(s => matchModels(names, s)).reduce((a, b) => (b.out.size > a.out.size || (b.out.size === a.out.size && b.gap < a.gap) ? b : a), { out: new Map(), gap: 0 }).out;
+
   function clean(text) {
     if (text == null) return '';
     return String(text)
@@ -142,7 +178,8 @@
   function convertUnit(u, ctx) {
     const { log, casing } = ctx;
     const unitName = String(u.name).trim();
-    const id = upper(unitName);
+    const id = ctx.names.id(unitName);
+    const old = ctx.names.unit(unitName);
     const warnings = [];
 
     // keywords / faction keywords
@@ -220,7 +257,7 @@
     let leaderInfo;
     if (leaderListAbility) {
       const lines = leaderListAbility.desc.split('\n').map(l => l.trim());
-      const names = lines.filter(l => /^[■•▪]/.test(l)).map(l => upper(l.replace(/^[■•▪]\s*/, '').replace(/[*^]/g, '')));
+      const names = lines.filter(l => /^[■•▪]/.test(l)).map(l => l.replace(/^[■•▪]\s*/, '').replace(/[*^]/g, '').trim()).filter(Boolean).map(ctx.names.id);
       const rest = lines.filter(l => l && !/^[■•▪]/.test(l) && !/can be attached to the following/i.test(l)).join('\n').trim();
       leaderInfo = { UnitNames: uniq(names.filter(Boolean)) };
       if (isSupport) leaderInfo.LeaderType = 'Support';
@@ -231,7 +268,24 @@
 
     // weapons registry
     const reg = { ranged: [], melee: [], byKey: new Map(), defs: new Map(), abilityTitles: new Set(unitAbilities.map(a => a.Title)) };
-    const idFor = base => casing[lower(base)] || lower(base);
+    const unitWords = new Set(tokens(unitName).concat('astarte'));
+    const gearKey = s => {
+      const all = tokens(String(s).replace(/^\s*\d+\s+/, ''));
+      const own = all.filter(w => !unitWords.has(w));
+      return (own.length ? own : all).join(' ');
+    };
+    const ids = new Map(), claimed = new Map(); // gear name -> id
+    function idFor(base) {
+      const k = lower(base);
+      if (ids.has(k)) return ids.get(k);
+      let hit = old.gear.find(g => normName(g) === normName(base));
+      if (!hit) { const c = old.gear.filter(g => gearKey(g) === gearKey(base)); if (c.length === 1) hit = c[0]; }
+      if (hit) hit = hit.trim();
+      if (!hit || (claimed.has(lower(hit)) && claimed.get(lower(hit)) !== k)) hit = casing[k] || k;
+      if (!claimed.has(lower(hit))) claimed.set(lower(hit), k);
+      ids.set(k, hit);
+      return hit;
+    }
 
     function registerWeaponGroup(baseName, profiles) {
       const sig = JSON.stringify(profiles.map(p => [p.name, p.Range, p.A, p.BS, p.WS, p.S, p.AP, p.D, p.Keywords]));
@@ -350,7 +404,7 @@
     // Extra costs. WarOrgan charges per item, IRONBUILT per option: the cost goes to an item that only
     // appears in options of that cost. When there is none, the whole option becomes one item.
     const official = OFFICIAL_COSTS.filter(c => c.unit === id);
-    const isOfficial = key => official.some(c => c.item && lower(c.item) === lower(key));
+    const isOfficial = key => official.some(c => c.item && lower(idFor(c.item)) === lower(key));
     const everyOption = [];
     (function planCosts() {
       const leaves = [];
@@ -405,7 +459,7 @@
           continue;
         }
         const used = compositions.flatMap(x => x.Wargear.flatMap(w => w.InitialWargear.concat(w.Options.flatMap(o => o.Options.flatMap(i => i.Items)))));
-        let key = used.find(k => lower(k) === lower(c.item));
+        let key = used.find(k => lower(k) === lower(idFor(c.item)));
         if (!key && c.model) {
           const bearers = compositions.filter(x => c.model.test(x.ModelName));
           if (bearers.length) {
@@ -489,62 +543,100 @@
       }
       addComposition(m.name, m, min ?? m.min, max ?? m.max, initial, options);
     }
-    function tryMergeVariants(container) {
-      const kids = container.models || [];
-      if (kids.length < 2 || kids.some(k => k.isGroup)) return false;
-      const parsed = kids.map(k => String(k.name).match(/^(.+?)\s+w\/\s+(.+)$/));
-      if (parsed.some(p => !p)) return false;
-      const base = parsed[0][1];
-      if (parsed.some(p => lower(p[1]) !== lower(base))) return false;
-      const sigs = uniq(kids.map(k => JSON.stringify(k.stats || u.stats || {})));
-      if (sigs.length > 1) return false;
-      const primary = kids.reduce((a, b) => ((b.max || 0) > (a.max || 0) ? b : a), kids[0]);
+    // IRONBUILT lists every loadout of a squad as its own model with a minimum of 0. War Organ expects one
+    // model line with the real squad size and the loadouts as gear options (as its previous data did).
+    const variantBase = s => String(s).replace(/\s+w\/.*$/i, '').replace(/\s+with\s+.*$/i, '').replace(/\s*\(.*$/, '').trim();
+    const groupNoun = g => String(g.name || '').replace(/\([^)]*\)/g, ' ').replace(/^\s*\d+\s*(?:[-–]\s*\d+)?\s*/, '').trim();
+    const optionSig = g => JSON.stringify((g.options || []).map(o => lower(o.name)).sort());
+    function startAt(comp, n) { if (n > comp.Limit.Min) comp.Wargear[0].Models = Math.min(n, comp.Limit.Max); }
+
+    const priceOf = i => (reg.defs.get(i) && reg.defs.get(i).Cost) || (official.find(c => c.item && lower(idFor(c.item)) === lower(i)) || {}).cost || 0;
+    function mergeVariants(kids, name, min, max) {
+      const itemsOf = k => uniq(defaultItems(k).concat(...(k.groups || []).map(g => groupOptions(g, max).initItems)));
+      const top = Math.max(...kids.map(k => k.max || 0));
+      const primary = kids.filter(k => (k.max || 0) === top).map((k, i) => ({ k, i, plain: lower(variantBase(k.name)) === lower(k.name), n: itemsOf(k).length, cost: itemsOf(k).reduce((a, i) => a + priceOf(i), 0) }))
+        .sort((a, b) => (a.cost - b.cost) || (b.plain - a.plain) || (a.n - b.n) || (a.i - b.i))[0].k;
+      const shared = new Set((primary.groups || []).filter(g => kids.every(k => (k.groups || []).some(x => x.name === g.name && optionSig(x) === optionSig(g)))).map(g => g.name));
       const initial = defaultItems(primary);
-      const sharedGroupNames = new Set((primary.groups || []).map(g => g.name).filter(n => kids.every(k => (k.groups || []).some(g => g.name === n))));
-      const options = [];
+      const options = [], separate = [];
       for (const g of primary.groups || []) {
-        const r = groupOptions(g, container.max);
+        const r = groupOptions(g, max);
         initial.push(...r.initItems);
-        if (r.option) {
-          const cap = (container.capGroups || []).find(c => lower(c.name) === lower(g.name));
-          if (cap && cap.max) r.option.Max = cap.max;
-          options.push(r.option);
-        }
+        if (r.option) options.push(r.option);
       }
+      const limitOf = k => {
+        if (k.per && k.perMax) return { Max: k.perMax, PerXModels: k.per };
+        return (k.max || 1) >= max ? {} : { Max: Math.max(1, k.max || 1) };
+      };
+      const own = [];
       for (const k of kids) {
         if (k === primary) continue;
-        const kmax = Math.max(1, k.max || 1);
-        const groupResults = (k.groups || []).filter(g => !sharedGroupNames.has(g.name)).map(g => groupOptions(g, kmax));
-        const kItems = uniq(defaultItems(k).concat(...groupResults.map(r => r.initItems)));
+        const results = (k.groups || []).filter(g => !shared.has(g.name)).map(g => ({ ...groupOptions(g, max), same: (primary.groups || []).some(x => x.name === g.name && optionSig(x) === optionSig(g)) }));
+        const sharedItems = (k.groups || []).filter(g => shared.has(g.name)).flatMap(g => groupOptions(g, max).initItems);
+        const kItems = uniq(defaultItems(k).concat(sharedItems, ...results.map(r => r.initItems)));
         const out = initial.filter(x => !kItems.includes(x));
         const inn = kItems.filter(x => !initial.includes(x));
-        if (inn.length) options.push({ Max: kmax, Replaces: out.length ? out : undefined, Options: [{ Items: inn }] });
-        for (const r of groupResults) {
-          if (!r.option) continue;
+        const opt = { ...limitOf(k), Options: inn.length ? [{ Items: inn }] : [] };
+        if (out.length) opt.Replaces = out;
+        for (const r of results) if (r.option && !r.same) {
           const keep = inn.filter(x => !r.initItems.includes(x));
-          r.option.Options = r.option.Options.map(c => ({ Items: uniq(c.Items.concat(keep)) }));
-          r.option.Replaces = out.length ? out : (r.option.Replaces || undefined);
-          r.option.Max = kmax;
-          options.push(r.option);
-        }
-      }
-      for (const o of options) if (o.Replaces === undefined) delete o.Replaces;
-      const nm = String(container.name || base).replace(/^\s*\d+\s*[-–]\s*\d+\s*/, '').replace(/^\s*\d+\s*/, '').trim() || base;
-      addComposition(nm, { ...primary, name: nm }, container.min, container.max, initial, options);
-      return true;
-    }
-    for (const m of u.models || []) {
-      if (m.isGroup) {
-        if (!tryMergeVariants(m)) {
-          const kids = m.models || [];
-          for (const k of kids) {
-            if (k.isGroup) { for (const kk of k.models || []) convertLeaf(kk); continue; }
-            const kmax = Math.min(k.max ?? m.max, m.max ?? k.max);
-            convertLeaf(k, k.min, kmax);
+          for (const c of r.option.Options) {
+            const items = uniq(c.Items.concat(keep)).filter(x => out.includes(x) || !initial.includes(x));
+            if (items.length && !opt.Options.some(x => sameSet(x.Items, items))) opt.Options.push({ Items: items });
           }
         }
-      } else convertLeaf(m);
+        if (!opt.Options.length) { if (out.length) separate.push(k); continue; }
+        // unlimited loadouts that swap the same gear exclude each other: one option with several choices
+        const twin = opt.Max == null && own.find(o => o.Max == null && sameSet(o.Replaces || [], opt.Replaces || []));
+        if (twin) twin.Options.push(...opt.Options.filter(c => !twin.Options.some(x => sameSet(x.Items, c.Items))));
+        else own.push(opt);
+      }
+      addComposition(name, { ...primary, name }, min, max, initial, options.concat(own));
+      const comp = compositions[compositions.length - 1];
+      for (const k of separate) convertLeaf(k, 0, Math.min(k.max ?? max, max));
+      return comp;
     }
+    function convertGroup(g) {
+      const kids = [];
+      const flat = ms => { for (const m of ms || []) m.isGroup ? flat(m.models) : kids.push(m); };
+      flat(g.models);
+      if (!kids.length) return;
+      const sumMax = kids.reduce((a, k) => a + (k.max || 0), 0), sumMin = kids.reduce((a, k) => a + (k.min || 0), 0);
+      let max = Math.min(g.max ?? sumMax, sumMax), min = Math.min(Math.max(g.min ?? sumMin, sumMin), max);
+      const fixed = kids.filter(k => k.min > 0 && k.min === k.max);
+      const free = kids.filter(k => !fixed.includes(k));
+      for (const k of fixed) { convertLeaf(k); min -= k.min; max -= k.max; }
+      min = Math.max(0, min); max = Math.max(0, max);
+      if (!free.length) return;
+      if (!max) { for (const k of free) convertLeaf(k); return; } // models added during the game
+      // loadouts of the same model: same base name, profile and keywords
+      const noun = groupNoun(g), nounTokens = tokens(noun);
+      const sigOf = k => JSON.stringify([k.stats || u.stats || {}, modelKeywords(k).map(lower).sort(), baseFor(u, k.name)]);
+      // some squads name their loadouts only by the gear ("Chainfist and combi-bolter")
+      const bases = uniq(free.map(k => tokenKey(variantBase(k.name))));
+      const byGear = bases.length > 2 && nounTokens.length && !/squad|member|loadout/i.test(noun)
+        && uniq(free.map(sigOf)).length === 1 && !bases.some(b => b.split(' ').some(x => nounTokens.includes(x)));
+      const classes = [];
+      for (const k of free) {
+        const base = byGear ? noun : variantBase(k.name);
+        const sig = sigOf(k);
+        const t = tokens(base);
+        const cls = classes.find(c => c.sig === sig && (t.every(x => c.t.includes(x)) || c.t.every(x => t.includes(x))));
+        if (cls) { cls.kids.push(k); if (t.length > cls.t.length) { cls.t = t; cls.base = base; } } else classes.push({ sig, t, base, kids: [k] });
+      }
+      const made = [];
+      for (const c of classes) {
+        const lo = c.kids.reduce((a, k) => a + (k.min || 0), 0), top = Math.max(...c.kids.map(k => k.max || 0));
+        const hi = classes.length === 1 ? max : Math.min(max, top * 3 >= max ? top : c.kids.reduce((a, k) => a + (k.max || 0), 0));
+        const stem = c.kids.find(k => c.kids.every(x => lower(x.name).startsWith(lower(k.name))));
+        const name = stem ? stem.name : c.base;
+        made.push(mergeVariants(c.kids, name, classes.length === 1 ? Math.max(min, lo) : lo, Math.max(hi, lo)));
+      }
+      // several kinds of models share the squad minimum: start with enough of the most common one
+      const missing = min - made.reduce((a, c) => a + c.Limit.Min, 0);
+      if (missing > 0) { const main = made.reduce((a, b) => (b.Limit.Max > a.Limit.Max ? b : a)); startAt(main, main.Limit.Min + missing); }
+    }
+    for (const m of u.models || []) m.isGroup ? convertGroup(m) : convertLeaf(m);
     if (!compositions.length) {
       addComposition(unitName, { name: unitName, stats: u.stats, keywords: u.keywords }, 1, 1, [], []);
       warnings.push('sin modelos; se crea uno genérico');
@@ -552,6 +644,9 @@
 
     applyOfficialCosts();
     checkCosts();
+    const renamed = bestModels(compositions.map(c => c.ModelName), old.models);
+    const finalNames = compositions.map((c, i) => renamed.get(i) || c.ModelName);
+    compositions.forEach((c, i) => { if (finalNames.indexOf(finalNames[i]) === finalNames.lastIndexOf(finalNames[i])) c.ModelName = finalNames[i]; });
 
     // points
     const points = convertPoints(u, ctx, compositions.filter(c => c.UpgradeCost == null));
@@ -727,9 +822,10 @@ IRONBUILT describes its datasets as built from BSData (https://github.com/BSData
 
 The data was modified automatically: converted to the War Organ dataset format; units split into the
 previous War Organ faction files; names recased; wargear options, points, leaders and enhancement
-restrictions restructured; leader references to missing units removed. A few extra wargear and model costs
+restrictions restructured; loadouts of the same squad model merged into one entry with its real size;
+leader references to missing units removed. A few extra wargear and model costs
 missing from the IRONBUILT data follow the official Munitorum Field Manual v1.7. Faction names, colours,
-categories, allies, core ability texts and core stratagems come from the data previously shipped with
+categories, allies, unit, model and gear spellings, core ability texts and core stratagems come from the data previously shipped with
 War Organ (1.2.21.0). Conversion errors are not IRONBUILT's responsibility.
 
 ## Licence
@@ -769,6 +865,7 @@ Se ofrece tal cual, sin garantías.
     const { main, legends, titans } = sources;
     if (!main || !main.factions) throw new Error('Falta el JSON principal de IRONBUILT (wh40k-11e.json).');
     const casing = style.WargearIdCasing || {};
+    const names = oldNames(style);
     const plan = buildPlan(opts);
     const rosters = []; // { file, roster }
     const styleFactions = new Map(style.Factions.map(f => [f.Name, f]));
@@ -800,7 +897,7 @@ Se ofrece tal cual, sin garantías.
       const armyRuleNames = new Set(extra.armyRuleNames || []);
       for (const u of ibUnits) {
         try {
-          const unit = convertUnit(u, { ...extra, log, casing, rosterName, armyRuleNames });
+          const unit = convertUnit(u, { ...extra, log, casing, names, rosterName, armyRuleNames });
           let id = unit.Id, n = 1;
           while (out.some(x => x.Id === id)) { n++; id = `${unit.Id} (${n})`; }
           if (id !== unit.Id) log.warn(`${rosterName}: unidad duplicada '${unit.Id}' renombrada a '${id}'.`);
@@ -849,7 +946,7 @@ Se ofrece tal cual, sin garantías.
         const arNames = armyRules.map(a => lower(a.Title));
         const isCodex = p.chapter === 'Codex';
         const own = (F.data.units || []).filter(u => squash(u.chapter || 'Codex') === squash(p.chapter));
-        const ownUnits = convertUnits(own, p.name, { armyRuleNames: arNames, chapterKeyword: isCodex ? null : p.chapter });
+        const ownUnits = convertUnits(own, p.name, { armyRuleNames: arNames, chapterKeyword: isCodex ? null : p.chapter, chapterPoints: isCodex ? null : p.chapter });
         let units = ownUnits;
         let dets = detachmentsFor(p.ib, d => squash(d.chapter || 'Codex') === squash(p.chapter), p.name);
         if (p.big) {
@@ -987,6 +1084,7 @@ Se ofrece tal cual, sin garantías.
     const weapRx = definition.WeaponAbilities.map(a => { try { return new RegExp(a.Regex, 'i'); } catch { return null; } }).filter(Boolean);
     const allIds = new Set(rosters.flatMap(r => r.roster.Units.map(u => u.Id)));
     const missingCore = new Map(), missingWeap = new Map();
+    const small = [];
     for (const { roster } of rosters) {
       uniqCheck(roster.Units.map(u => u.Id), `${roster.Name} unidades`);
       for (const u of roster.Units) {
@@ -998,6 +1096,10 @@ Se ofrece tal cual, sin garantías.
         const mc = u.UnitComposition.ModelCompositions;
         uniqCheck(mc.map(m => m.ModelName), `${ctx} modelos`);
         if (!mc.length) err(`${ctx}: sin modelos.`);
+        const inSize = mc.filter(m => m.UpgradeCost == null);
+        const start = inSize.reduce((a, m) => a + Math.max(m.Limit.Min, m.Wargear[0].Models || 0), 0);
+        const smallest = Math.min(...u.Points.map(p => p.ModelCount));
+        if (start < 1 || (start === 1 && smallest > 1 && inSize.length > 1)) small.push(`${ctx} (${start}/${smallest})`);
         for (const m of mc) {
           if (m.Limit && (m.Limit.Min < 0 || m.Limit.Max < m.Limit.Min)) err(`${ctx}.${m.ModelName}: límites no válidos.`);
           for (const k of m.Keywords) if (ciIncludes(u.Keywords, k)) err(`${ctx}.${m.ModelName}: keyword de modelo repetida '${k}'.`);
@@ -1058,6 +1160,7 @@ Se ofrece tal cual, sin garantías.
         for (const w of weapons) for (const k of String(w.Keywords || '').split(',').map(s => s.trim()).filter(Boolean)) if (!weapRx.some(r => r.test(k.replace(/^\[|\]$/g, '')))) missingWeap.set(k, (missingWeap.get(k) || 0) + 1);
       }
     }
+    if (small.length) warn(`Unidades que empiezan con menos miniaturas de las mínimas (${small.length}): ${small.slice(0, 20).join(', ')}`);
     if (missingCore.size) warn(`Habilidades básicas sin descripción (${missingCore.size}): ${[...missingCore.keys()].slice(0, 25).join(', ')}${missingCore.size > 25 ? '…' : ''}`);
     if (missingWeap.size) warn(`Habilidades de arma sin descripción (${missingWeap.size}): ${[...missingWeap.keys()].slice(0, 25).join(', ')}${missingWeap.size > 25 ? '…' : ''}`);
     res.missing = { core: [...missingCore.keys()], weapon: [...missingWeap.keys()] };
