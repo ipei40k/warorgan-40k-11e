@@ -31,6 +31,12 @@ minuto), así que siempre sube. GitHub puede retrasar las ejecuciones programada
 
 Para lanzarlo a mano: pestaña *Actions → Dataset de War Organ → Run workflow*.
 
+## Costes extra
+
+El equipo de pago sale de IRONBUILT. Unos pocos costes que sus datos no traen (por ejemplo, el *Banner of Macragge*)
+siguen el Munitorum Field Manual oficial v1.7 y están en `OFFICIAL_COSTS`, dentro de `src/converter.js`. Solo se usan
+mientras IRONBUILT no tenga un coste propio, y hay que revisarlos a mano cuando cambien los puntos oficiales.
+
 ## Ficheros
 
 | Ruta | Contenido |
