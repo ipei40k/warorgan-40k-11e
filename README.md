@@ -45,12 +45,19 @@ une en una sola línea las variantes de equipo de una misma miniatura, con el ta
 
 ### Importar una lista desde texto
 
-*Import from copied text* busca cada nombre del texto en los datos. El conversor deja las miniaturas con el nombre que
-escribe IRONBUILT y añade al equipo su nombre nuevo sin cambiar el antiguo, que es el que usan las listas guardadas.
+*Import from copied text* busca cada nombre del texto en los datos. El conversor mantiene los nombres antiguos, que son
+los de la app oficial y los de las listas guardadas, y añade los de IRONBUILT: en el equipo como etiqueta y en las
+miniaturas como alternativa a 0.
 
-Un límite es de War Organ y no se puede arreglar aquí: de la línea `Adeptus Astartes (Ultramarines)` solo lee
-`Adeptus Astartes` y crea la lista como Space Marines, sin las unidades del capítulo. Antes de copiar el texto, deja en
-esa línea solo `Ultramarines` (o el capítulo que sea). Con Tau, la línea debe decir `Tau Empire`.
+Estos límites son de War Organ y no se pueden arreglar desde los datos. Hay que cambiar el texto antes de copiarlo:
+
+| Texto de | Qué cambiar | Si no se cambia |
+| --- | --- | --- |
+| App oficial | Los círculos huecos `◦` por `•` | Las escuadras entran con el mínimo de miniaturas |
+| App oficial en español | `(2.000 Points)` por `(2000 Points)` | El máximo queda en 0 puntos y falla el límite de agentes imperiales |
+| App oficial | Quitar el equipo suelto de la unidad (`• 1x Tome-skull`) | Se añaden miniaturas de más |
+| IRONBUILT | `Adeptus Astartes (Ultramarines)` por `Ultramarines` | La lista se crea como Space Marines |
+| Tau | La facción debe ser `Tau Empire` | No se importa |
 ## Ficheros
 
 | Ruta | Contenido |

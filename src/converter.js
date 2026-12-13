@@ -40,9 +40,6 @@
   // Same spelling everywhere for the keywords used as categories.
   const categoryKeyword = k => CATEGORY_ALIASES[lower(k)] || (CATEGORIES.find(([c]) => lower(c) === lower(k)) || [k])[0];
 
-  // Units whose models changed name and are common in saved lists: they also keep the old names, at 0 models.
-  const KEEP_OLD_MODELS = ['TERMINATOR ASSAULT SQUAD'];
-
   // Extra costs printed in the official Munitorum Field Manual (v1.7) that the IRONBUILT data does not carry.
   // Only used while IRONBUILT has no cost of its own for that item.
   // item + cost: "per <item>" cost. model: models that carry the item, when IRONBUILT does not list it as gear.
@@ -521,8 +518,15 @@
             if (title) Object.assign(reg.defs.get(key), { GrantsAbilities: [title], TagName: title });
             const weapon = c.carries && idFor(c.carries);
             const own = weapon && reg.byKey.has(lower(weapon)) && bearers.every(b => b.Wargear.every(w => w.InitialWargear.includes(weapon) && !w.Options.length));
-            if (own) reg.defs.get(key).GrantsWeapons = [weapon];
-            for (const b of bearers) for (const w of b.Wargear) w.InitialWargear = w.InitialWargear.filter(i => !own || i !== weapon).concat(key);
+            let carried = key;
+            if (own) {
+              // one item for both: found by the texts that name only the weapon and by those that name the two.
+              // The plain item stays known because saved lists carry it.
+              setCost(key, c.cost);
+              carried = `${weapon} and ${key}`;
+              reg.defs.set(carried, { ...reg.defs.get(key), Key: carried, DisplayName: `${c.carries} and ${c.item}`, GrantsWeapons: [weapon] });
+            }
+            for (const b of bearers) for (const w of b.Wargear) w.InitialWargear = w.InitialWargear.filter(i => !own || i !== weapon).concat(carried);
           }
         }
         if (!key) { if (!isLegends) warnings.push(`coste oficial sin aplicar (${c.item})`); continue; }
@@ -702,10 +706,11 @@
     checkCosts();
     const renamed = bestVariant(compositions.map(c => c.ModelName), old).out;
     const previousNames = compositions.map((c, i) => renamed.get(i) || c.ModelName);
-    // An imported list text only finds a model by the name IRONBUILT prints (plurals aside): the old name stays when it is the same one.
+    // An imported list text only finds a model by its exact name (plurals aside). The old names are the ones the official app prints,
+    // so they stay first; where IRONBUILT prints another one, the model is also there with that name, at 0 models.
     const printedName = s => tokenKey(String(s).replace(/\s+w\/.*$/i, '').replace(/\s*[([].*$/, ''));
     const printed = new Set(leavesOf(u.models).map(m => printedName(m.name)));
-    const finalNames = compositions.map((c, i) => {
+    const otherNames = compositions.map((c, i) => {
       const before = previousNames[i];
       if (printedName(c.ModelName) === tokenKey(before) || tokenKey(before) === tokenKey(c.ModelName) || !printed.has(tokenKey(c.ModelName))) return before;
       return /[^s]s$/.test(before) && c.Limit.Max > 1 && !/s$|\swith\s/i.test(c.ModelName) ? `${c.ModelName}s` : c.ModelName;
@@ -740,11 +745,18 @@
         c.Wargear[0].Options.push({ ...(max ? { Max: max } : {}), Options: [{ Items: [item] }] });
       }
     });
-    compositions.forEach((c, i) => { if (finalNames.indexOf(finalNames[i]) === finalNames.lastIndexOf(finalNames[i])) c.ModelName = finalNames[i]; });
-    if (KEEP_OLD_MODELS.includes(id)) {
-      const copies = compositions.map((c, i) => ({ ...clone(c), ModelName: previousNames[i], Limit: { ...c.Limit, Min: 0 } }));
-      compositions.push(...copies.filter(c => !compositions.some(x => x.ModelName === c.ModelName)));
-    }
+    compositions.forEach((c, i) => { if (previousNames.indexOf(previousNames[i]) === previousNames.lastIndexOf(previousNames[i])) c.ModelName = previousNames[i]; });
+    const ownModels = compositions.slice();
+    // a unit of one model has no model line in the texts
+    if (ownModels.length > 1 || ownModels.some(c => c.Limit.Max > 1)) ownModels.forEach((c, i) => {
+      // the official app prints "Vanguard Veteran" for the "Vanguard Veterans with Jump Packs"
+      for (const name of [otherNames[i], c.ModelName.replace(/\s+with jump packs?$/i, '')]) {
+        if (compositions.some(x => tokenKey(x.ModelName) === tokenKey(name))) continue;
+        const copy = { ...clone(c), ModelName: name, Limit: { ...c.Limit, Min: 0 } };
+        for (const w of copy.Wargear) delete w.Models;
+        compositions.push(copy);
+      }
+    });
 
     // Gear keeps its old id for saved lists, but list texts use the IRONBUILT name: War Organ reads it from the label,
     // and from the granted weapons when the text has one line per profile ("Bolt Rifle - Saturation").
@@ -778,7 +790,7 @@
     })();
 
     // points
-    const points = convertPoints(u, ctx, compositions.filter(c => c.UpgradeCost == null));
+    const points = convertPoints(u, ctx, ownModels.filter(c => c.UpgradeCost == null));
 
     const unit = {
       Id: id,
