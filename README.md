@@ -29,6 +29,9 @@ Cada 30 minutos, [una GitHub Action](.github/workflows/dataset.yml) mira el mani
 Se conservan las últimas 30 releases. La versión es `1.3.AAMMDDHHm.0` (fecha y hora UTC, con `m` = decenas de
 minuto), así que siempre sube. GitHub puede retrasar las ejecuciones programadas cuando tiene mucha carga.
 
+GitHub se salta muchos de los horarios programados, así que cada ejecución lanza la siguiente a los 30 minutos (la espera la
+pone el entorno `espera`) y el horario queda de respaldo. Para pararlo: *Actions → Dataset de War Organ → ··· → Disable workflow*.
+
 Para lanzarlo a mano: pestaña *Actions → Dataset de War Organ → Run workflow*.
 
 ## Costes extra
