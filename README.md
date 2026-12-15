@@ -34,6 +34,8 @@ pone el entorno `espera`) y el horario queda de respaldo. Para pararlo: *Actions
 
 Para lanzarlo a mano: pestaña *Actions → Dataset de War Organ → Run workflow*.
 
+Descargas de cada versión: [ipei40k.github.io/warorgan-ironbuilt](https://ipei40k.github.io/warorgan-ironbuilt/) (página `docs/index.html`, lee el contador de GitHub).
+
 ## Costes extra
 
 El equipo de pago sale de IRONBUILT. Unos pocos costes que sus datos no traen (por ejemplo, el *Banner of Macragge*)

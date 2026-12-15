@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Descargas del dataset de War Organ</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1b1b1a; --muted: #66645f; --line: #e4e2dc; --accent: #2f5fb3;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #20201e; --ink: #eceae4; --muted: #a3a09a; --line: #34332f; --accent: #8fb0ee; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.45; }
+  a { color: var(--accent); }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: .9rem; margin: 0 0 18px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .label { color: var(--muted); font-size: .9rem; }
+  .hero { font-size: 3.5rem; font-weight: 600; line-height: 1.05; margin: 4px 0; }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+  .kpis .card { margin: 0; padding: 12px; }
+  .kpi { font-size: 1.5rem; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.current td { font-weight: 600; }
+  .tag { display: inline-block; font-size: .75rem; font-weight: 500; color: var(--accent); border: 1px solid currentColor; border-radius: 99px; padding: 0 7px; margin-left: 4px; }
+  .note { color: var(--muted); font-size: .85rem; }
+  .note li { margin-bottom: 4px; }
+  button { font: inherit; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .error { color: #b3261e; }
+  @media (prefers-color-scheme: dark) { .error { color: #f2a19b; } }
+  @media (max-width: 480px) { .hide-sm { display: none; } .hero { font-size: 3rem; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Descargas del dataset de War Organ</h1>
+  <p class="sub">Contador de GitHub para el ZIP de <a href="https://github.com/ipei40k/warorgan-ironbuilt">warorgan-ironbuilt</a>. <span id="when">Cargando…</span></p>
+
+  <div class="card">
+    <div class="label" id="hero-label">Descargas de la versión actual</div>
+    <div class="hero" id="hero">–</div>
+    <div class="label" id="hero-sub"></div>
+  </div>
+
+  <div class="kpis">
+    <div class="card"><div class="label">Total</div><div class="kpi" id="k-total">–</div></div>
+    <div class="card"><div class="label">Versiones</div><div class="kpi" id="k-count">–</div></div>
+    <div class="card"><div class="label">Media por versión</div><div class="kpi" id="k-avg">–</div></div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead><tr><th>Versión</th><th class="hide-sm">IRONBUILT</th><th>Publicada</th><th class="num">Descargas</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4" class="note">Cargando…</td></tr></tbody>
+    </table>
+  </div>
+
+  <p><button id="reload" type="button">Actualizar</button></p>
+
+  <ul class="note">
+    <li>Cada número es cuántas veces se ha bajado el ZIP de esa versión: lo baja War Organ al buscar actualizaciones y cualquiera que use el enlace. No es un número de personas: un mismo móvil puede sumar varias veces.</li>
+    <li>Incluye tus propias descargas y las de las pruebas.</li>
+    <li>GitHub solo cuenta, no dice quién ni desde dónde. El número puede tardar unos minutos en subir.</li>
+    <li>Solo se conservan las últimas 30 versiones; al borrarse una, sus descargas dejan de sumar en el total.</li>
+  </ul>
+</main>
+<script>
+(() => {
+  const API = 'https://api.github.com/repos/ipei40k/warorgan-ironbuilt/releases?per_page=100';
+  const ZIP = 'WarOrgan-40k-11th-IRONBUILT.zip';
+  const fmt = n => n.toLocaleString('es-ES');
+  const day = d => d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  const $ = id => document.getElementById(id);
+
+  function ago(d) {
+    const h = (Date.now() - d) / 36e5;
+    if (h < 1) return 'hace menos de una hora';
+    if (h < 48) return `hace ${Math.round(h)} h`;
+    return `hace ${Math.round(h / 24)} días`;
+  }
+
+  function show(releases, fetchedAt) {
+    const list = releases
+      .filter(r => !r.draft)
+      .map(r => {
+        const a = (r.assets || []).find(x => x.name === ZIP);
+        const m = /IRONBUILT ([^)]+)\)/.exec(r.name || '');
+        return { tag: r.tag_name.replace(/^v1\.3\./, '3.').replace(/\.0$/, ''), date: new Date(r.published_at), ironbuilt: m ? m[1] : '', n: a ? a.download_count : 0 };
+      })
+      .sort((a, b) => b.date - a.date);
+    if (!list.length) throw new Error('No hay versiones publicadas.');
+    const cur = list[0];
+    const total = list.reduce((s, r) => s + r.n, 0);
+    $('hero').textContent = fmt(cur.n);
+    $('hero-label').textContent = `Descargas de la versión actual (${cur.tag})`;
+    $('hero-sub').textContent = `Publicada el ${day(cur.date)}, ${ago(cur.date)}.`;
+    $('k-total').textContent = fmt(total);
+    $('k-count').textContent = fmt(list.length);
+    $('k-avg').textContent = fmt(Math.round(total / list.length));
+    $('rows').innerHTML = '';
+    for (const [i, r] of list.entries()) {
+      const tr = document.createElement('tr');
+      if (i === 0) tr.className = 'current';
+      const cells = [r.tag, r.ironbuilt, day(r.date), fmt(r.n)];
+      cells.forEach((v, j) => {
+        const td = document.createElement('td');
+        td.textContent = v;
+        if (j === 1) td.className = 'hide-sm';
+        if (j === 3) td.className = 'num';
+        if (i === 0 && j === 0) { const s = document.createElement('span'); s.className = 'tag'; s.textContent = 'actual'; td.appendChild(s); }
+        tr.appendChild(td);
+      });
+      $('rows').appendChild(tr);
+    }
+    $('when').textContent = `Datos de las ${fetchedAt.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}.`;
+  }
+
+  async function load() {
+    $('when').textContent = 'Cargando…';
+    try {
+      const res = await fetch(API, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+      if (res.status === 403 || res.status === 429) throw new Error('GitHub limita las consultas a 60 por hora desde cada conexión. Prueba dentro de un rato.');
+      if (!res.ok) throw new Error(`GitHub respondió ${res.status}.`);
+      const data = await res.json();
+      const now = new Date();
+      localStorage.setItem('descargas', JSON.stringify({ at: now.toISOString(), data }));
+      show(data, now);
+    } catch (err) {
+      const saved = JSON.parse(localStorage.getItem('descargas') || 'null');
+      if (saved) show(saved.data, new Date(saved.at));
+      const p = document.createElement('span');
+      p.className = 'error';
+      p.textContent = ' No se pudo actualizar: ' + err.message + (saved ? ' Se muestran los últimos datos guardados.' : '');
+      $('when').appendChild(p);
+    }
+  }
+
+  $('reload').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>
