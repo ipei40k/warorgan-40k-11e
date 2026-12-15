@@ -181,7 +181,7 @@
       }
       status('Creando el ZIP…');
       lastZip = await IronbuiltToWarOrgan.makeZip(IronbuiltToWarOrgan.toFiles(res));
-      lastName = `WarOrgan 40k 11th IRONBUILT ${res.info.Version}.zip`;
+      lastName = `WarOrgan 40k 11th ${res.info.Version}.zip`;
       download(lastZip, lastName);
       $('again').disabled = false;
       status(`Listo: ${lastName} (${(lastZip.size / 1e6).toFixed(2)} MB). Impórtalo en WarOrgan con «Import from file».`);

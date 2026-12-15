@@ -11,7 +11,7 @@ Lee [NOTICE.md](NOTICE.md).
 - **Por URL:** en *Data Sets → Add data source*, pega este enlace, que siempre lleva al último ZIP:
 
   ```text
-  https://github.com/ipei40k/warorgan-ironbuilt/releases/latest/download/WarOrgan-40k-11th-IRONBUILT.zip
+  https://github.com/ipei40k/warorgan-40k-11e/releases/latest/download/WarOrgan-40k-11th.zip
   ```
 
 - **A mano:** descarga el ZIP y usa *Import from file*, sin descomprimirlo.
@@ -34,7 +34,7 @@ pone el entorno `espera`) y el horario queda de respaldo. Para pararlo: *Actions
 
 Para lanzarlo a mano: pestaña *Actions → Dataset de War Organ → Run workflow*.
 
-Descargas de cada versión: [ipei40k.github.io/warorgan-ironbuilt](https://ipei40k.github.io/warorgan-ironbuilt/) (página `docs/index.html`, lee el contador de GitHub).
+Descargas de cada versión: [ipei40k.github.io/warorgan-40k-11e](https://ipei40k.github.io/warorgan-40k-11e/) (página `docs/index.html`, lee el contador de GitHub).
 
 ## Costes extra
 

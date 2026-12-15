@@ -11,7 +11,7 @@ import './converter.js';
 const { convert, toFiles, makeZip } = globalThis.IronbuiltToWarOrgan;
 
 const RAW = 'https://raw.githubusercontent.com/IRONBUILT-LLC/ironbuilt-data/main/';
-const ZIP_NAME = 'WarOrgan-40k-11th-IRONBUILT.zip'; // fixed: the WarOrgan data source URL depends on it
+const ZIP_NAME = 'WarOrgan-40k-11th.zip'; // fixed: the WarOrgan data source URL depends on it
 const STATE = 'state/last-build.json';
 const IDS = { main: 'wh40k-11e', legends: 'wh40k-11e-legends', titans: 'wh40k-11e-titans' };
 const MIN_UNITS_RATIO = 0.8; // stop if the new dataset lost more than 20% of the units

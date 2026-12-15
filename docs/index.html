@@ -42,7 +42,7 @@
 <body>
 <main>
   <h1>Descargas del dataset de War Organ</h1>
-  <p class="sub">Contador de GitHub para el ZIP de <a href="https://github.com/ipei40k/warorgan-ironbuilt">warorgan-ironbuilt</a>. <span id="when">Cargando…</span></p>
+  <p class="sub">Contador de GitHub para el ZIP de <a href="https://github.com/ipei40k/warorgan-40k-11e">warorgan-40k-11e</a>. <span id="when">Cargando…</span></p>
 
   <div class="card">
     <div class="label" id="hero-label">Descargas de la versión actual</div>
@@ -58,7 +58,7 @@
 
   <div class="card">
     <table>
-      <thead><tr><th>Versión</th><th class="hide-sm">IRONBUILT</th><th>Publicada</th><th class="num">Descargas</th></tr></thead>
+      <thead><tr><th>Versión</th><th class="hide-sm">Datos</th><th>Publicada</th><th class="num">Descargas</th></tr></thead>
       <tbody id="rows"><tr><td colspan="4" class="note">Cargando…</td></tr></tbody>
     </table>
   </div>
@@ -74,8 +74,8 @@
 </main>
 <script>
 (() => {
-  const API = 'https://api.github.com/repos/ipei40k/warorgan-ironbuilt/releases?per_page=100';
-  const ZIP = 'WarOrgan-40k-11th-IRONBUILT.zip';
+  const API = 'https://api.github.com/repos/ipei40k/warorgan-40k-11e/releases?per_page=100';
+  const ZIP = 'WarOrgan-40k-11th.zip';
   const fmt = n => n.toLocaleString('es-ES');
   const day = d => d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
   const $ = id => document.getElementById(id);
@@ -92,8 +92,8 @@
       .filter(r => !r.draft)
       .map(r => {
         const a = (r.assets || []).find(x => x.name === ZIP);
-        const m = /IRONBUILT ([^)]+)\)/.exec(r.name || '');
-        return { tag: r.tag_name.replace(/^v1\.3\./, '3.').replace(/\.0$/, ''), date: new Date(r.published_at), ironbuilt: m ? m[1] : '', n: a ? a.download_count : 0 };
+        const m = /\((?:datos|IRONBUILT) ([^)]+)\)/.exec(r.name || '');
+        return { tag: r.tag_name.replace(/^v1\.3\./, '3.').replace(/\.0$/, ''), date: new Date(r.published_at), source: m ? m[1] : '', n: a ? a.download_count : 0 };
       })
       .sort((a, b) => b.date - a.date);
     if (!list.length) throw new Error('No hay versiones publicadas.');
@@ -109,7 +109,7 @@
     for (const [i, r] of list.entries()) {
       const tr = document.createElement('tr');
       if (i === 0) tr.className = 'current';
-      const cells = [r.tag, r.ironbuilt, day(r.date), fmt(r.n)];
+      const cells = [r.tag, r.source, day(r.date), fmt(r.n)];
       cells.forEach((v, j) => {
         const td = document.createElement('td');
         td.textContent = v;

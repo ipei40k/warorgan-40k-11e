@@ -53,7 +53,7 @@ jobs:
         run: |
           unzip -tq "$ZIP"
           gh release create "$TAG" "$ZIP" NOTICE.md LICENSE-DATA.md --target main --latest \
-            --title "40k 11ª · $TAG (IRONBUILT $SOURCE)" --notes-file dist/release-notes.md
+            --title "40k 11ª · $TAG (datos $SOURCE)" --notes-file dist/release-notes.md
 
       # Este commit recuerda la última versión y mantiene activo el repositorio
       # (GitHub desactiva los horarios tras 60 días sin actividad).
@@ -83,7 +83,7 @@ jobs:
   # sin ocupar ninguna máquina. Para parar la cadena: Actions > Dataset de War Organ > Disable workflow.
   siguiente:
     needs: dataset
-    if: ${{ !cancelled() && github.repository == 'ipei40k/warorgan-ironbuilt' }}
+    if: ${{ !cancelled() && github.repository_owner == 'ipei40k' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: espera
