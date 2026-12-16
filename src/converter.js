@@ -26,7 +26,7 @@
 (function (root) {
   'use strict';
 
-  const DATASET_ID = 'Warhammer 40k 11th';
+  const DATASET_ID = '40k 11e Community';
 
   // Groups of the unit list, in order. WarOrgan puts units without any of these under "Other".
   // Keywords are case-sensitive and each one must exist in some unit.
@@ -1154,6 +1154,30 @@ Se ofrece tal cual, sin garantías.
       });
       // empty-object include rules are "remaining units" markers: keep them as {}.
     }
+    // Deathwatch Support (Space Marines codex) lets any chapter take one Deathwatch KILL TEAM unit and one
+    // Deathwatch CHARACTER. War Organ can show allies only with a detachment (AllowedDetachments), not count them.
+    // Tested in War Organ 3.1:
+    // - units that keep the ADEPTUS ASTARTES keyword are not shown as allies of a chapter, hence ReplaceFactionKeywords;
+    // - a unit id is shown only once per list, from the first ally that has it, so this ally goes first
+    //   (otherwise the Imperial Agents Legends copies hide Fortis, Indomitor, Spectrus and the Terminators);
+    // - the Deathwatch characters stay out: Watch Master and Artemis already come with the Imperial Agents allies,
+    //   and taking them here would hide them there when the detachment is not selected.
+    const dwSupport = [...allDetNames].find(d => lower(d) === 'deathwatch support');
+    const dwRoster = rosters.find(r => r.roster.Name === 'Deathwatch');
+    if (dwSupport && dwRoster) {
+      const dwIds = dwRoster.roster.Units
+        .filter(u => u.FactionKeywords.some(k => lower(k) === 'deathwatch') && u.Keywords.some(k => lower(k) === 'kill team') && !u.Keywords.some(k => lower(k) === 'character'))
+        .map(u => u.Id);
+      for (const f of factions) {
+        const marines = lower(f.FactionKeyword) === 'adeptus astartes' || (f.Allies || []).some(a => a.IsIncludedInPrimaryRoster && lower(a.FactionKeyword) === 'adeptus astartes');
+        if (f.Name === 'Deathwatch' || !marines) continue;
+        f.Allies = f.Allies || [];
+        if (f.Allies.some(a => lower(a.FactionKeyword) === 'deathwatch')) continue;
+        if (!dwIds.length) continue;
+        const ally = { FactionKeyword: 'Deathwatch', AllowedDetachments: [dwSupport], UnitIncludeRules: [{ AffectedUnitsFilter: dwIds, ReplaceFactionKeywords: ['Deathwatch'] }] };
+        f.Allies.unshift(ally); // first: see the note above about unit ids shown once
+      }
+    } else log.warn('No se encuentra el destacamento Deathwatch Support o la facción Deathwatch: no se añaden sus aliados.');
     // make sure every unit is obtainable with its faction keywords
     for (const { file, roster } of rosters) {
       const f = factions.find(x => x.Name === roster.Name);

@@ -44,25 +44,25 @@ mientras IRONBUILT no tenga un coste propio, y hay que revisarlos a mano cuando 
 
 ## Compatibilidad con tus listas
 
+El dataset se llama `40k 11e Community`, como recomienda la [guía de datasets de War Organ](https://github.com/zenchovey/WarOrgan.Data).
+Cada lista queda ligada al dataset con el que se creó: las listas hechas con otro dataset (por ejemplo, el antiguo
+oficial `Warhammer 40k 11th`) no aparecen con este. Con un dataset propio, War Organ no ofrece *Import from copied text*;
+sí *Import from share code*.
+
 War Organ guarda en cada lista solo los nombres de unidades, miniaturas y equipo; los puntos los calcula con los datos
-instalados. Por eso el conversor reutiliza los nombres de los datos antiguos (`Units` en `data/warorgan-style.json`) y
-une en una sola línea las variantes de equipo de una misma miniatura, con el tamaño mínimo real de la escuadra.
+instalados. Por eso el conversor mantiene estables los nombres de unidades y equipo entre versiones, reutiliza los de los
+datos antiguos (`Units` en `data/warorgan-style.json`) y une en una sola línea las variantes de equipo de una misma
+miniatura, con el tamaño mínimo real de la escuadra.
 
-### Importar una lista desde texto
+## Aliados que dependen del destacamento
 
-*Import from copied text* busca cada nombre del texto en los datos. El conversor mantiene los nombres antiguos, que son
-los de la app oficial y los de las listas guardadas, y añade los de IRONBUILT: en el equipo como etiqueta y en las
-miniaturas como alternativa a 0.
+Con *Deathwatch Support* (códex de Space Marines), cualquier capítulo puede llevar una unidad Kill Team y un personaje de
+Deathwatch. En el dataset, los 11 ejércitos de Marines tienen el aliado *Deathwatch* con sus 7 unidades Kill Team, que
+solo aparece con ese destacamento. El Watch Master y Artemis ya llegan con los aliados *Agents of the Imperium*.
+War Organ no puede limitar cuántas se llevan: el límite de una de cada queda en manos del jugador.
 
-Estos límites son de War Organ y no se pueden arreglar desde los datos. Hay que cambiar el texto antes de copiarlo:
-
-| Texto de | Qué cambiar | Si no se cambia |
-| --- | --- | --- |
-| App oficial | Los círculos huecos `◦` por `•` | Las escuadras entran con el mínimo de miniaturas |
-| App oficial en español | `(2.000 Points)` por `(2000 Points)` | El máximo queda en 0 puntos y falla el límite de agentes imperiales |
-| App oficial | Quitar el equipo suelto de la unidad (`• 1x Tome-skull`) | Se añaden miniaturas de más |
-| IRONBUILT | `Adeptus Astartes (Ultramarines)` por `Ultramarines` | La lista se crea como Space Marines |
-| Tau | La facción debe ser `Tau Empire` | No se importa |
+Los demás destacamentos de IRONBUILT que permiten unidades de otra facción ya estaban cubiertos: Shadow Legion,
+Iconoclast Fiefdom, Questor Forgepact, Final Day y Brood Brother Auxilia.
 ## Ficheros
 
 | Ruta | Contenido |
