@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Importar lista a War Organ</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1b1b1a; --muted: #66645f; --line: #e4e2dc; --accent: #2f5fb3; --warn: #8a5a00;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #20201e; --ink: #eceae4; --muted: #a3a09a; --line: #34332f; --accent: #8fb0ee; --warn: #e8b85c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.45; }
+  a { color: var(--accent); }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
+  .sub { color: var(--muted); font-size: .9rem; margin: 0 0 18px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  textarea { width: 100%; min-height: 180px; font: .85rem/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  button { font: inherit; font-weight: 500; border-radius: 10px; padding: 10px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--accent); }
+  button.main { background: var(--accent); border-color: var(--accent); color: var(--card); }
+  button:disabled { opacity: .45; cursor: default; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  ul { margin: 6px 0 0; padding-left: 20px; }
+  .warn { color: var(--warn); }
+  .error { color: #b3261e; }
+  @media (prefers-color-scheme: dark) { .error { color: #f2a19b; } }
+  .hidden { display: none; }
+  ol.steps { margin: 0; padding-left: 20px; }
+  ol.steps li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Importar lista a War Organ</h1>
+  <p class="sub">Convierte el texto que exporta la app oficial de Warhammer 40,000 en una lista de War Organ del dataset «40k 11e Community». Todo se hace en tu navegador: el texto no se envía a ningún sitio.</p>
+
+  <div class="card">
+    <h2>1. Pega el texto de la lista</h2>
+    <textarea id="texto" placeholder="Mi lista (1995 Points)&#10;&#10;Space Marines&#10;Ultramarines&#10;…" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div class="row">
+      <button id="pegar" type="button">Pegar</button>
+      <button id="convertir" type="button" class="main" disabled>Convertir</button>
+    </div>
+    <p id="estado" class="muted">Cargando los datos…</p>
+  </div>
+
+  <div id="resultado" class="card hidden">
+    <h2>2. Revisa y envíala a War Organ</h2>
+    <dl id="resumen"></dl>
+    <div id="avisos"></div>
+    <div class="row">
+      <button id="enviar" type="button" class="main">Enviar a War Organ</button>
+      <button id="descargar" type="button">Descargar archivo</button>
+    </div>
+    <p class="muted">Los puntos los calcula War Organ al abrir la lista.</p>
+  </div>
+
+  <div class="card">
+    <h2>Cómo llega a War Organ</h2>
+    <ol class="steps">
+      <li><b>iPhone:</b> «Enviar a War Organ» y elige el atajo <i>Guardar en War Organ</i>. Abre War Organ y la lista aparece en «40k 11e Community».</li>
+      <li><b>PC:</b> «Descargar archivo» y mueve el archivo a la carpeta <code>%APPDATA%\WarOrgan\Lists\40k 11e Community</code>. Al abrir War Organ aparece y se sincroniza con tus otros dispositivos.</li>
+    </ol>
+    <p class="muted" id="version"></p>
+  </div>
+</main>
+
+<script type="module">
+import { cargarDatos, importar } from './importador.js';
+
+// The release ZIP cannot be read from a web page (no CORS), so the workflow keeps a copy in the "datos" branch.
+const DATOS = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+  ? './WarOrgan-40k-11th.zip'
+  : 'https://raw.githubusercontent.com/ipei40k/warorgan-40k-11e/datos/WarOrgan-40k-11th.zip';
+const $ = id => document.getElementById(id);
+let datos = null, lista = null;
+
+// ---------- reading the dataset ZIP (no libraries) ----------
+async function leerZip(buf) {
+  const dv = new DataView(buf);
+  let e = buf.byteLength - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('el ZIP de datos está dañado');
+  const total = dv.getUint16(e + 10, true);
+  let p = dv.getUint32(e + 16, true);
+  const archivos = [];
+  for (let i = 0; i < total; i++) {
+    const metodo = dv.getUint16(p + 10, true), tam = dv.getUint32(p + 20, true);
+    const ln = dv.getUint16(p + 28, true), lx = dv.getUint16(p + 30, true), lc = dv.getUint16(p + 32, true);
+    const off = dv.getUint32(p + 42, true);
+    const nombre = new TextDecoder().decode(new Uint8Array(buf, p + 46, ln));
+    p += 46 + ln + lx + lc;
+    const inicio = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+    archivos.push({ nombre, metodo, bytes: new Uint8Array(buf, inicio, tam) });
+  }
+  return archivos;
+}
+
+async function descomprimir(a) {
+  if (a.metodo === 0) return a.bytes;
+  const flujo = new Blob([a.bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(flujo).arrayBuffer());
+}
+
+async function cargar() {
+  const r = await fetch(DATOS, { cache: 'no-cache' });
+  if (!r.ok) throw new Error('no se pudieron descargar los datos (' + r.status + ')');
+  const archivos = await leerZip(await r.arrayBuffer());
+  let definicion = null;
+  const rosters = {};
+  for (const a of archivos) {
+    const base = a.nombre.split('/').pop();
+    if (!base.endsWith('.json')) continue;
+    const j = JSON.parse(new TextDecoder().decode(await descomprimir(a)).replace(/^\uFEFF/, ''));
+    if (base === 'DataSetDefinition.json') definicion = j;
+    else if (j.Units) rosters[base.slice(0, -5)] = j;
+  }
+  if (!definicion) throw new Error('faltan datos en el ZIP');
+  return cargarDatos(definicion, rosters);
+}
+
+// ---------- page ----------
+function actualizarBoton() { $('convertir').disabled = !datos || !$('texto').value.trim(); }
+
+$('texto').addEventListener('input', actualizarBoton);
+
+$('pegar').addEventListener('click', async () => {
+  try { $('texto').value = await navigator.clipboard.readText(); actualizarBoton(); }
+  catch { $('texto').focus(); $('estado').textContent = 'Tu navegador no deja pegar con el botón: mantén pulsado el recuadro y elige Pegar.'; }
+});
+
+$('convertir').addEventListener('click', () => {
+  $('resultado').classList.add('hidden');
+  try {
+    const r = importar($('texto').value, datos, { id: crypto.randomUUID(), ahora: new Date() });
+    lista = r.lista;
+    mostrar(r);
+  } catch (e) {
+    lista = null;
+    $('estado').innerHTML = '';
+    const p = document.createElement('span'); p.className = 'error'; p.textContent = 'No se pudo convertir: ' + e.message;
+    $('estado').append(p);
+  }
+});
+
+function fila(dl, k, v) {
+  const dt = document.createElement('dt'); dt.textContent = k;
+  const dd = document.createElement('dd'); dd.textContent = v;
+  dl.append(dt, dd);
+}
+
+function mostrar({ lista, avisos }) {
+  const dl = $('resumen'); dl.innerHTML = '';
+  fila(dl, 'Nombre', lista.Name);
+  fila(dl, 'Facción', lista.Faction);
+  fila(dl, 'Destacamentos', lista.Detachments.join(', ') || '—');
+  fila(dl, 'Tamaño', lista.MaxPoints + ' puntos');
+  fila(dl, 'Unidades', String(lista.Units.length) + (lista.IsLegendsEnabled ? ' (con Legends)' : ''));
+  const av = $('avisos'); av.innerHTML = '';
+  if (avisos.length) {
+    const h = document.createElement('p'); h.className = 'warn'; h.style.margin = '12px 0 0';
+    h.textContent = avisos.length === 1 ? 'Revisa esto en War Organ:' : `Revisa estas ${avisos.length} cosas en War Organ:`;
+    const ul = document.createElement('ul');
+    for (const a of avisos) { const li = document.createElement('li'); li.textContent = a; ul.append(li); }
+    av.append(h, ul);
+  }
+  $('estado').textContent = avisos.length ? 'Convertida con avisos.' : 'Convertida sin avisos.';
+  $('resultado').classList.remove('hidden');
+  $('resultado').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function archivo() {
+  return new File([JSON.stringify(lista)], lista.Id + '.worg', { type: 'application/octet-stream' });
+}
+
+$('enviar').addEventListener('click', async () => {
+  if (!lista) return;
+  const f = archivo();
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); } catch (e) { if (e.name !== 'AbortError') $('estado').textContent = 'No se pudo compartir: ' + e.message; }
+  } else {
+    $('estado').textContent = 'Este navegador no puede enviarla a otra app: usa «Descargar archivo».';
+  }
+});
+
+$('descargar').addEventListener('click', () => {
+  if (!lista) return;
+  const url = URL.createObjectURL(archivo());
+  const a = document.createElement('a'); a.href = url; a.download = lista.Id + '.worg';
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+
+cargar().then(d => {
+  datos = d;
+  $('estado').textContent = 'Datos cargados. Pega tu lista y pulsa Convertir.';
+  actualizarBoton();
+}).catch(e => {
+  $('estado').innerHTML = '';
+  const s = document.createElement('span'); s.className = 'error'; s.textContent = 'Error: ' + e.message + '. Recarga la página para reintentar.';
+  $('estado').append(s);
+});
+
+fetch('https://api.github.com/repos/ipei40k/warorgan-40k-11e/releases/latest')
+  .then(r => r.ok ? r.json() : null)
+  .then(j => { if (j && j.tag_name) $('version').textContent = 'Datos de la versión ' + j.tag_name.replace(/\.0$/, '') + '.'; })
+  .catch(() => {});
+</script>
+</body>
+</html>

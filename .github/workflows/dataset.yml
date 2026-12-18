@@ -55,6 +55,24 @@ jobs:
           gh release create "$TAG" "$ZIP" NOTICE.md LICENSE-DATA.md --target main --latest \
             --title "40k 11ª · $TAG (datos $SOURCE)" --notes-file dist/release-notes.md
 
+      # La página de importar (docs/importar.html) no puede leer las descargas de las releases (sin CORS),
+      # pero raw.githubusercontent.com sí. Rama "datos" sin historial: se rehace en cada versión.
+      - name: Copia para la página de importar
+        if: steps.build.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          tmp=$(mktemp -d)
+          cp "$ZIP" "$tmp/WarOrgan-40k-11th.zip"
+          cd "$tmp"
+          git init -q -b datos
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WarOrgan-40k-11th.zip
+          git commit -qm "Datos para la página de importar"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:datos
+
       # Este commit recuerda la última versión y mantiene activo el repositorio
       # (GitHub desactiva los horarios tras 60 días sin actividad).
       - name: Guardar el estado

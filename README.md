@@ -49,6 +49,19 @@ Cada lista queda ligada al dataset con el que se creó: las listas hechas con ot
 oficial `Warhammer 40k 11th`) no aparecen con este. Con un dataset propio, War Organ no ofrece *Import from copied text*;
 sí *Import from share code*.
 
+## Importar listas de la app oficial
+
+[ipei40k.github.io/warorgan-40k-11e/importar.html](https://ipei40k.github.io/warorgan-40k-11e/importar.html) convierte el
+texto que exporta la app oficial de Warhammer 40,000 en un archivo de lista de War Organ (`.worg`) para este dataset. La
+conversión se hace en el navegador (`docs/importador.js`); el texto no sale del dispositivo. Los datos los lee de la rama
+`datos`, que la Action rehace con cada versión porque las descargas de las releases no se pueden leer desde una web.
+
+War Organ recoge el archivo al abrirse si está en la carpeta de listas del dataset, y lo sincroniza:
+
+- PC: `%APPDATA%\WarOrgan\Lists\40k 11e Community\`
+- iPhone: `War Organ/.config/WarOrgan/Lists/40k 11e Community/`. Archivos no muestra la carpeta `.config`, así que se
+  guarda con un atajo: *Enviar a War Organ* → atajo *Guardar en War Organ*.
+
 War Organ guarda en cada lista solo los nombres de unidades, miniaturas y equipo; los puntos los calcula con los datos
 instalados. Por eso el conversor mantiene estables los nombres de unidades y equipo entre versiones, reutiliza los de los
 datos antiguos (`Units` en `data/warorgan-style.json`) y une en una sola línea las variantes de equipo de una misma
@@ -70,6 +83,7 @@ Iconoclast Fiefdom, Questor Forgepact, Final Day y Brood Brother Auxilia.
 | `src/converter.js` | Conversión, validación y creación del ZIP |
 | `src/build.js` | Proceso automático (Node 22, sin dependencias) |
 | `src/pagina.html` | Plantilla de la versión para navegador |
+| `docs/importar.html`, `docs/importador.js` | Página para importar listas de la app oficial |
 | `data/warorgan-style.json` | Facciones, colores, aliados y nombres de los datos antiguos de War Organ |
 | `state/last-build.json` | Última versión publicada (lo escribe la Action) |
 | `upstream/` | Licencia, aviso y créditos de IRONBUILT, sin modificar |
