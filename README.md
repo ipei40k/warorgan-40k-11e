@@ -60,7 +60,9 @@ War Organ recoge el archivo al abrirse si está en la carpeta de listas del data
 
 - PC: `%APPDATA%\WarOrgan\Lists\40k 11e Community\`
 - iPhone: `War Organ/.config/WarOrgan/Lists/40k 11e Community/`. Archivos no muestra la carpeta `.config`, así que se
-  guarda con un atajo: *Enviar a War Organ* → atajo *Guardar en War Organ*.
+  usan dos atajos. *Importar a War Organ* abre la página con el texto copiado (va tras el `#` de la dirección, que no
+  llega al servidor) y la página lo convierte sola. El botón *Guardar en War Organ* ejecuta el atajo del mismo nombre
+  (`shortcuts://run-shortcut`), que guarda la lista en esa carpeta y abre War Organ.
 
 War Organ guarda en cada lista solo los nombres de unidades, miniaturas y equipo; los puntos los calcula con los datos
 instalados. Por eso el conversor mantiene estables los nombres de unidades y equipo entre versiones, reutiliza los de los

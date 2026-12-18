@@ -56,11 +56,11 @@
   </div>
 
   <div id="resultado" class="card hidden">
-    <h2>2. Revisa y envíala a War Organ</h2>
+    <h2>2. Revisa y guárdala en War Organ</h2>
     <dl id="resumen"></dl>
     <div id="avisos"></div>
     <div class="row">
-      <button id="enviar" type="button" class="main">Enviar a War Organ</button>
+      <button id="enviar" type="button" class="main hidden">Guardar en War Organ</button>
       <button id="descargar" type="button">Descargar archivo</button>
     </div>
     <p class="muted">Los puntos los calcula War Organ al abrir la lista.</p>
@@ -69,7 +69,7 @@
   <div class="card">
     <h2>Cómo llega a War Organ</h2>
     <ol class="steps">
-      <li><b>iPhone:</b> «Enviar a War Organ» y elige el atajo <i>Guardar en War Organ</i>. Abre War Organ y la lista aparece en «40k 11e Community».</li>
+      <li><b>iPhone:</b> copia la lista en la app oficial y pulsa el atajo <i>Importar a War Organ</i>: abre esta página con el texto ya convertido. Pulsa «Guardar en War Organ»: el atajo <i>Guardar en War Organ</i> la guarda y abre War Organ, con la lista en «40k 11e Community».</li>
       <li><b>PC:</b> «Descargar archivo» y mueve el archivo a la carpeta <code>%APPDATA%\WarOrgan\Lists\40k 11e Community</code>. Al abrir War Organ aparece y se sincroniza con tus otros dispositivos.</li>
     </ol>
     <p class="muted" id="version"></p>
@@ -85,6 +85,18 @@ const DATOS = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
   : 'https://raw.githubusercontent.com/ipei40k/warorgan-40k-11e/datos/WarOrgan-40k-11th.zip';
 const $ = id => document.getElementById(id);
 let datos = null, lista = null;
+
+// iPhone/iPad: the "Importar a War Organ" shortcut opens this page with the copied text in the address, after the #
+// (that part never reaches the server). It is removed from the address at once.
+const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const desdeAtajo = (() => {
+  const m = /^#t=([\s\S]*)$/.exec(location.hash);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+})();
+if (desdeAtajo) $('texto').value = desdeAtajo;
+if (esIOS) { $('enviar').classList.remove('hidden'); $('descargar').classList.add('hidden'); }
 
 // ---------- reading the dataset ZIP (no libraries) ----------
 async function leerZip(buf) {
@@ -184,14 +196,14 @@ function archivo() {
   return new File([JSON.stringify(lista)], lista.Id + '.worg', { type: 'application/octet-stream' });
 }
 
+// Runs the "Guardar en War Organ" shortcut with the list as its input; it is also copied, in case the shortcut
+// takes it from the clipboard instead.
 $('enviar').addEventListener('click', async () => {
   if (!lista) return;
-  const f = archivo();
-  if (navigator.canShare && navigator.canShare({ files: [f] })) {
-    try { await navigator.share({ files: [f] }); } catch (e) { if (e.name !== 'AbortError') $('estado').textContent = 'No se pudo compartir: ' + e.message; }
-  } else {
-    $('estado').textContent = 'Este navegador no puede enviarla a otra app: usa «Descargar archivo».';
-  }
+  const json = JSON.stringify(lista);
+  try { await navigator.clipboard.writeText(json); } catch {}
+  location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Guardar en War Organ')
+    + '&input=text&text=' + encodeURIComponent(json);
 });
 
 $('descargar').addEventListener('click', () => {
@@ -206,6 +218,7 @@ cargar().then(d => {
   datos = d;
   $('estado').textContent = 'Datos cargados. Pega tu lista y pulsa Convertir.';
   actualizarBoton();
+  if (desdeAtajo) $('convertir').click();
 }).catch(e => {
   $('estado').innerHTML = '';
   const s = document.createElement('span'); s.className = 'error'; s.textContent = 'Error: ' + e.message + '. Recarga la página para reintentar.';
