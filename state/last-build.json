@@ -1,12 +1,12 @@
 {
-  "fingerprint": "6034c6d7812dc7297941c69920784647e9010ac82b0b6ab7e441c2d138f917c9",
-  "version": "1.3.261216162.0",
-  "build": 261216162,
-  "published": "2026-12-16T16:20:48.096Z",
+  "fingerprint": "1427fa449931ad572e888b759af9786199533ba6749e7a0d14ff5e820509184b",
+  "version": "1.3.261219182.0",
+  "build": 261219182,
+  "published": "2026-12-19T18:23:17.840Z",
   "factions": 35,
   "units": 1982,
   "ironbuilt": {
-    "wh40k-11e": "2026.12.16-reviewed-sisters-rules",
+    "wh40k-11e": "2026.12.19-stable-reviewed-unit-fixes",
     "wh40k-11e-legends": "2026.12.15-unaligned-legends",
     "wh40k-11e-titans": "2026.12.09-0748-60ed3120"
   }
