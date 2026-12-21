@@ -1,13 +1,13 @@
 {
-  "fingerprint": "1427fa449931ad572e888b759af9786199533ba6749e7a0d14ff5e820509184b",
-  "version": "1.3.261219182.0",
-  "build": 261219182,
-  "published": "2026-12-19T18:23:17.840Z",
+  "fingerprint": "43e238d40b68090a2ba68f127aec0466ade150d84820adf88d803ef021322977",
+  "version": "1.3.261221040.0",
+  "build": 261221040,
+  "published": "2026-12-21T04:04:29.019Z",
   "factions": 35,
-  "units": 1982,
+  "units": 1984,
   "ironbuilt": {
-    "wh40k-11e": "2026.12.19-stable-reviewed-unit-fixes",
-    "wh40k-11e-legends": "2026.12.15-unaligned-legends",
+    "wh40k-11e": "2026.12.20-stable-keyword-fixes",
+    "wh40k-11e-legends": "2026.12.20-stable-archived-death-guard",
     "wh40k-11e-titans": "2026.12.09-0748-60ed3120"
   }
 }
