@@ -117,6 +117,97 @@
       .trim();
   }
 
+  // ---------- names and keywords used inside rule texts ----------
+  const plain = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2010-\u2015]/g, '-');
+  const looseKey = s => tokens(plain(s)).join('');
+  function oneTypo(a, b) { // up to two letters added, lost, changed or swapped
+    if (Math.abs(a.length - b.length) > 2) return false;
+    let prev2 = null, prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++) {
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (prev2 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], prev2[j - 2] + 1);
+      }
+      prev2 = prev; prev = row;
+    }
+    return prev[b.length] <= 2;
+  }
+  // "ADEPTUS ASTARTES INFANTRY" -> [Adeptus Astartes, Infantry]; null when a word is left over
+  function splitKeywords(phrase, find) {
+    const words = String(phrase).trim().split(/\s+/).filter(Boolean), out = [];
+    for (let i = 0; i < words.length;) {
+      let n = words.length - i, hit = null;
+      for (; n > 0 && !hit; n--) hit = find(words.slice(i, i + n).join(' '));
+      if (!hit) return null;
+      out.push(hit); i += n + 1;
+    }
+    return out.length ? out : null;
+  }
+  function unitIndex(ibUnits, names) {
+    const byName = new Map(), keywords = new Map(), list = [];
+    for (const u of ibUnits) {
+      const id = names.id(String(u.name).trim());
+      for (const k of [looseKey(u.name), looseKey(id)]) if (!byName.has(k)) byName.set(k, id);
+      const kws = new Set((u.keywords || []).map(k => looseKey(String(k).replace(/^faction:\s*/i, ''))));
+      kws.forEach(k => keywords.set(k, k));
+      list.push({ id, kws });
+    }
+    const exact = name => byName.get(looseKey(name)) || null;
+    // a unit, a unit with a typo, or every unit with those keywords ("IMPERIUM BATTLELINE INFANTRY")
+    const resolve = name => {
+      const hit = exact(name);
+      if (hit) return [hit];
+      const key = looseKey(name);
+      const near = key.length >= 10 ? uniq([...byName].filter(([k]) => k[0] === key[0] && oneTypo(k, key)).map(([, id]) => id)) : [];
+      if (near.length === 1) return near;
+      const kws = splitKeywords(name, x => keywords.get(looseKey(x)));
+      return kws ? uniq(list.filter(u => kws.every(k => u.kws.has(k))).map(u => u.id)) : [];
+    };
+    return { exact, resolve };
+  }
+  // Units a leader can join. The texts come as bullets, dashes, everything in one line or separated by commas.
+  function leaderTargets(desc, units) {
+    const names = [], rest = [], unknown = [];
+    const add = item => {
+      let name = item.replace(/[*^]/g, '').trim().replace(/[.,'’]+$/, '').trim();
+      if (!name) return true;
+      const inner = name.match(/^(.+?)\s*\(including (.+)\)$/i);
+      if (inner) { [inner[1], ...inner[2].split(/\s*,\s*|\s+and\s+/i)].forEach(add); return true; }
+      const hit = units.resolve(name);
+      if (hit.length) { names.push(...hit); return true; }
+      // "Legionaries You can attach this model to..."
+      const words = name.split(/\s+/);
+      for (let n = words.length - 1; n > 0; n--) {
+        const id = units.exact(words.slice(0, n).join(' '));
+        if (id && /^(You|This|If|Your)\b|\b(your army|cannot)\b/.test(words.slice(n).join(' '))) { names.push(id); rest.push(words.slice(n).join(' ')); return true; }
+      }
+      return false;
+    };
+    const intro = /^.*?\b(can|must) be attached to the following units?\s*:?/im.exec(desc);
+    if (intro) {
+      if (/must/i.test(intro[1])) rest.push(intro[0].trim());
+      let inList = true;
+      for (const raw of desc.slice(intro.index + intro[0].length).replace(/[■•▪]/g, '\n$&').split('\n')) {
+        const line = raw.trim();
+        if (!line || /^[.,;]$/.test(line)) continue;
+        const bullet = line.match(/^(?:[■•▪]\s*|[-–]\s+)(.*)$/);
+        if (bullet) { if (!add(bullet[1])) unknown.push(bullet[1].trim()); inList = false; continue; }
+        if (inList) {
+          inList = false;
+          const parts = line.split(/\s*[,;]\s*/).filter(p => p.replace(/[.*^\s]/g, ''));
+          if (parts.every(p => p.split(/\s+/).length <= 8)) { for (const p of parts) if (!add(p)) unknown.push(p); continue; }
+        }
+        rest.push(line.replace(/^\*+|\*+$/g, '').trim());
+      }
+    } else {
+      const join = desc.match(/\bcan join one (.+?) units? from your army/i);
+      if (join) for (const p of join[1].split(/\s*,\s*|\s+or\s+/i)) if (!add(p)) unknown.push(p);
+      rest.push(desc);
+    }
+    return { names: uniq(names), rest: rest.filter(Boolean).join('\n').trim(), unknown };
+  }
+
   // ---------- faction plan (old WarOrgan layout) ----------
   // ib: IRONBUILT faction key. sm: Space Marines chapter id ("Codex" = generic).
   const SM_BIG = ['Black Templars', 'Blood Angels', 'Dark Angels', 'Space Wolves', 'Deathwatch'];
@@ -207,12 +298,24 @@
     let leaderListAbility = null;
     const invulByModel = {}; // model name fragment -> value
     let unitInvul = null;
-
+    // Some saves belong to one model, or to a piece of gear that the model may not carry: those never go to the whole unit.
+    const modelInvul = new Map(); // tokenKey(model name) -> value
+    const gearInvul = []; // { gear, value }
+    const givesInvul = /\binvulnerable save|\bInSv\b/i;
+    const optionalInvul = m => (m.groups || []).some(g => (g.options || []).some(o => givesInvul.test(typeof o.ability === 'string' ? o.ability : JSON.stringify(o.ability || ''))));
+    const leafModels = (function flat(ms) { return (ms || []).flatMap(m => (m.isGroup ? flat(m.models) : [m])); })(u.models);
     for (const c of u.coreRules || []) {
-      if (/^invulnerable save/i.test(c.name || '')) {
-        const v = String(c.value || '').match(/\d\+/);
-        if (v) unitInvul = v[0];
-      }
+      if (!/^invulnerable save/i.test(c.name || '')) continue;
+      const v = (String(c.value || '').match(/\d\+/) || [])[0];
+      if (!v) continue;
+      if (c.fromOption) { gearInvul.push({ gear: String(c.fromOption).trim(), value: v }); continue; }
+      if (!c.model) { unitInvul = v; continue; }
+      const own = leafModels.filter(m => tokenKey(m.name) === tokenKey(c.model));
+      // A model that is always there and protects its whole unit (Serpent's Scale Platform).
+      const sharesIt = (u.abilities || []).some(a => /models in (?:the bearer.s|this(?: model.s)?) unit have an? \d\+ invulnerable save/i.test(clean(a.desc)) && clean(a.desc).includes(v));
+      if (sharesIt && own.some(m => m.min >= 1) && !own.some(optionalInvul)) { unitInvul = v; continue; }
+      if (!own.length || own.some(optionalInvul)) gearInvul.push({ gear: String(c.model).trim(), value: v });
+      else modelInvul.set(tokenKey(c.model), v);
     }
     for (const a of u.abilities || []) {
       const name = String(a.name || '').trim();
@@ -261,10 +364,9 @@
     // leader info
     let leaderInfo;
     if (leaderListAbility) {
-      const lines = leaderListAbility.desc.split('\n').map(l => l.trim());
-      const names = lines.filter(l => /^[■•▪]/.test(l)).map(l => l.replace(/^[■•▪]\s*/, '').replace(/[*^]/g, '').trim()).filter(Boolean).map(ctx.names.id);
-      const rest = lines.filter(l => l && !/^[■•▪]/.test(l) && !/can be attached to the following/i.test(l)).join('\n').trim();
-      leaderInfo = { UnitNames: uniq(names.filter(Boolean)) };
+      const { names, rest, unknown } = leaderTargets(leaderListAbility.desc, ctx.units);
+      if (unknown.length) ctx.unknownLeads.push(`${ctx.rosterName}.${id}: ${unknown.join(', ')}`);
+      leaderInfo = { UnitNames: names };
       if (isSupport) leaderInfo.LeaderType = 'Support';
       if (rest) leaderInfo.Description = rest;
       const refs = unitAbilities.filter(a => /while this model is leading|while this unit is leading|while leading a unit/i.test(a.Text)).map(a => ({ AbilityId: a.Title }));
@@ -551,6 +653,10 @@
       const s = model.stats || u.stats || {};
       let inv = unitInvul;
       for (const [who, v] of Object.entries(invulByModel)) if (normName(model.name).includes(who) || who.includes(normName(model.name))) inv = v;
+      // a line that merges several loadouts only shows the save that all of them have
+      const own = uniq((model.loadouts || [model.name]).map(n => modelInvul.get(tokenKey(n)) || null));
+      if (own.length === 1 && own[0]) inv = own[0];
+      else if (own.length > 1) for (const n of model.loadouts) if (modelInvul.has(tokenKey(n))) gearInvul.push({ gear: n, value: modelInvul.get(tokenKey(n)) });
       const stats = [
         { Id: 'M', Value: String(s.M ?? '-') }, { Id: 'T', Value: String(s.T ?? '-') },
         { Id: 'Sv', Value: String(s.SV ?? s.Sv ?? '-') }, { Id: 'W', Value: String(s.W ?? '-') },
@@ -592,6 +698,8 @@
         Keywords: modelKeywords(model),
         Wargear: [{ InitialWargear: uniq(initial), Options: kept }],
       });
+      const extra = (u.extraModels || []).find(x => x.modelId === model.id);
+      if (extra) compositions[compositions.length - 1].UpgradeCost = extra.pts;
     }
     function convertLeaf(m, min, max) {
       const initial = defaultItems(m);
@@ -651,7 +759,7 @@
         if (twin) twin.Options.push(...opt.Options.filter(c => !twin.Options.some(x => sameSet(x.Items, c.Items))));
         else own.push(opt);
       }
-      addComposition(name, { ...primary, name }, min, max, initial, options.concat(own));
+      addComposition(name, { ...primary, name, loadouts: kids.map(k => k.name) }, min, max, initial, options.concat(own));
       const comp = compositions[compositions.length - 1];
       for (const k of separate) convertLeaf(k, 0, Math.min(k.max ?? max, max));
       return comp;
@@ -789,6 +897,16 @@
       for (const d of reg.defs.values()) if (d.GrantsWeapons) d.GrantsWeapons = uniq(d.GrantsWeapons.flatMap(g => split.get(g) || [g]));
     })();
 
+    // the save of a piece of gear stays readable even when IRONBUILT has no text for it
+    for (const { gear, value } of gearInvul) {
+      if (unitAbilities.some(a => givesInvul.test(a.Text) && a.Text.includes(value))) continue;
+      const title = gear.split(/\s*,\s*|\s+and\s+/i).find(x => /shield|field/i.test(x)) || gear;
+      const text = `The bearer has a ${value} invulnerable save.`;
+      const known = unitAbilities.find(a => lower(a.Title) === lower(title));
+      if (known) known.Text = [known.Text, text].filter(Boolean).join('\n');
+      else unitAbilities.push({ Title: title, Text: text });
+    }
+
     // points
     const points = convertPoints(u, ctx, ownModels.filter(c => c.UpgradeCost == null));
 
@@ -890,7 +1008,6 @@
     const m = desc.match(/^(.{1,120}?)\s+(?:model|unit)s?\s+only\b/i);
     if (m) {
       let phrase = m[1];
-      const exc = phrase.match(/\(excluding ([^)]+)\)/i) || desc.match(/^[^.]*\(excluding ([^)]+)\)/i);
       phrase = phrase.replace(/\([^)]*\)/g, '').trim();
       const parts = phrase.split(/\s*(?:,|\bor\b|\/)\s*/i).map(p => p.trim()).filter(Boolean);
       const resolved = parts.map(p => kwIndex.get(lower(p)));
@@ -905,12 +1022,44 @@
           if (a && b) { enh.RequiredKeywords = uniq([a, b]); break; }
         }
       }
-      if (exc) {
-        const ex = exc[1].split(/\s*(?:,|\bor\b|\band\b|\/)\s*/i).map(p => kwIndex.get(lower(p.trim()))).filter(Boolean);
-        enh.ExcludedKeywords = uniq(ex);
-      }
     }
+    if (!enh.RequiredKeywords.length && !enh.RequiredOneOfKeywords.length) restrictByText(enh, desc, kwIndex);
+    const exc = /^[^.]*\bonly\b/i.test(desc) && desc.match(/^[^.]*\(excluding ([^)]+)\)/i);
+    if (exc) enh.ExcludedKeywords = uniq(exc[1].split(/\s*(?:,|\bor\b|\band\b|\/)\s*/i).map(p => kwIndex.only(p.trim().replace(/\s+(?:models?|units?)$/i, ''))).filter(Boolean));
     return enh;
+  }
+  // Restrictions that are not one keyword or a list of them: unit names, "ADEPTUS ASTARTES INFANTRY/MOUNTED", "with Deep Strike".
+  function restrictByText(enh, desc, kwIndex) {
+    const text = desc.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const withAbility = text.match(/^([^.]{1,120}?) (?:model|unit)s? with (?:the )?([^.]{3,30}?)(?: ability)? only\b/i);
+    const ability = withAbility && kwIndex.coreAbilities.get(lower(withAbility[2]));
+    const m = ability ? withAbility : text.match(/^([^.]{1,120}?) (?:model|unit)s? only\b/i) || text.match(/^([A-Z][A-Z' -]{3,60}) only\b/);
+    if (!m) return;
+    const phrase = m[1].replace(/^friendly /i, '').trim();
+    const parts = phrase.split(/\s*(?:,|\bor\b|\/)\s*/i).filter(Boolean);
+    const asUnits = parts.map(p => kwIndex.unit(p));
+    if (parts.length && asUnits.every(Boolean)) enh.RequiredUnitNames = uniq(asUnits);
+    else if (parts.length === 1) {
+      const kws = splitKeywords(phrase, kwIndex.find);
+      const short = !kws && kwIndex.unitEnding(phrase); // "PIONEERS" -> Hernkyn Pioneers
+      if (short) enh.RequiredUnitNames = [short];
+      // "ASTRA MILITARUM TITANIC CHARACTER": the detachment gives them that keyword, so no unit has it here
+      if (!kws || !kwIndex.unitsWith(kws).length) return;
+      enh.RequiredKeywords = uniq(kws);
+    } else {
+      const split = parts.map(p => splitKeywords(p, kwIndex.find));
+      if (split.some(k => !k)) {
+        // unit names and keywords together: every unit that fits
+        const fits = parts.map(p => (kwIndex.unit(p) ? [kwIndex.unit(p)] : kwIndex.unitsWith(splitKeywords(p, kwIndex.find))));
+        if (fits.every(f => f.length)) enh.RequiredUnitNames = uniq(fits.flat());
+        return;
+      }
+      // "ADEPTUS ASTARTES INFANTRY/MOUNTED": the words next to the bar are the alternatives, the others are always required
+      const first = split[0], last = split[split.length - 1];
+      enh.RequiredOneOfKeywords = uniq([first[first.length - 1], ...split.slice(1, -1).flat(), last[0]]);
+      enh.RequiredKeywords = uniq([...first.slice(0, -1), ...last.slice(1)]);
+    }
+    if (ability) enh.RequiredAbilities = [ability];
   }
   function convertDetachment(name, d, enhancements, kwIndex, log, rosterName) {
     const det = {
@@ -1008,6 +1157,11 @@ Se ofrece tal cual, sin garantías.
     const casing = style.WargearIdCasing || {};
     const names = oldNames(style);
     const plan = buildPlan(opts);
+    const unknownLeads = [];
+    const units = unitIndex([main, legends, titans].filter(Boolean).flatMap(s => {
+      const used = new Set(plan.map(p => p.ib).concat('Adeptus Titanicus'));
+      return Object.entries(s.factions || {}).filter(([k]) => used.has(k)).flatMap(([, F]) => (F.data && F.data.units) || F.units || F.titans || []);
+    }), names);
     const rosters = []; // { file, roster }
     const styleFactions = new Map(style.Factions.map(f => [f.Name, f]));
 
@@ -1025,12 +1179,25 @@ Se ofrece tal cual, sin garantías.
       return true;
     };
 
-    function keywordIndex(ibUnits) {
+    function keywordIndex(ibUnits, archived = []) {
       const idx = new Map();
       for (const u of ibUnits) for (const k of u.keywords || []) {
         const kk = String(k).replace(/^faction:\s*/i, '').trim();
         if (!idx.has(lower(kk))) idx.set(lower(kk), FACTION_KEYWORD_ALIASES[lower(kk)] || kk);
       }
+      const loose = new Map([...idx].map(([k, v]) => [looseKey(k), v]));
+      const byName = new Map(ibUnits.map(u => [looseKey(u.name), names.id(String(u.name).trim())]));
+      idx.find = k => loose.get(looseKey(k)) || null;
+      idx.unit = n => byName.get(looseKey(n)) || null;
+      const every = ibUnits.concat(archived).map(u => ({ id: names.id(String(u.name).trim()), kws: new Set((u.keywords || []).map(x => looseKey(String(x).replace(/^faction:\s*/i, '')))) }));
+      idx.unitsWith = kws => (kws ? uniq(every.filter(u => kws.every(k => u.kws.has(looseKey(k)))).map(u => u.id)) : []);
+      idx.unitEnding = n => { const hits = uniq([...byName].filter(([k]) => k.endsWith(looseKey(n))).map(([, id]) => id)); return hits.length === 1 ? hits[0] : null; };
+      // one keyword that stands for the whole phrase: "KROOT SHAPER" is every unit with the keyword Shaper
+      idx.only = phrase => {
+        const hit = idx.find(phrase), kws = !hit && splitKeywords(phrase, idx.find);
+        return hit || (kws && kws.find(k => idx.unitsWith([k]).length === idx.unitsWith(kws).length)) || null;
+      };
+      idx.coreAbilities = new Map(ibUnits.flatMap(u => u.coreRules || []).map(c => [lower(c.name), String(c.name).trim()]));
       return idx;
     }
     function convertUnits(ibUnits, rosterName, extra = {}) {
@@ -1038,7 +1205,7 @@ Se ofrece tal cual, sin garantías.
       const armyRuleNames = new Set(extra.armyRuleNames || []);
       for (const u of ibUnits) {
         try {
-          const unit = convertUnit(u, { ...extra, log, casing, names, rosterName, armyRuleNames });
+          const unit = convertUnit(u, { ...extra, log, casing, names, units, unknownLeads, rosterName, armyRuleNames });
           let id = unit.Id, n = 1;
           while (out.some(x => x.Id === id)) { n++; id = `${unit.Id} (${n})`; }
           if (id !== unit.Id) log.warn(`${rosterName}: unidad duplicada '${unit.Id}' renombrada a '${id}'.`);
@@ -1058,7 +1225,7 @@ Se ofrece tal cual, sin garantías.
     }
     function detachmentsFor(ibFaction, filter, rosterName) {
       const F = main.factions[ibFaction];
-      const kwIndex = keywordIndex(F.data.units || []);
+      const kwIndex = keywordIndex(F.data.units || [], legendsUnits(ibFaction));
       const out = [];
       for (const [name, d] of Object.entries(F.detData || {})) {
         if (name.startsWith('_') || !d || typeof d !== 'object') continue;
@@ -1079,7 +1246,11 @@ Se ofrece tal cual, sin garantías.
         const t = u.legendsPoints && u.legendsPoints.t; // [[from this many models, points], ...]
         return Array.isArray(t) && t.length ? { ...u, ptsTiers: null, ptsCopies: null, ptsByChapter: null, ptsTable: t.map(([minModels, pts]) => ({ minModels, pts })) } : u;
       });
-      return archive.concat(moved);
+      // legendsPoints.c: price by copy, same shape as ptsCopies. legendsScopedPoints.additive: models paid on top of the unit size.
+      return archive.map(u => {
+        const c = u.legendsPoints && u.legendsPoints.c, extra = u.legendsScopedPoints && u.legendsScopedPoints.additive;
+        return { ...u, ...(Array.isArray(c) && c.length && !u.ptsCopies ? { ptsCopies: c } : {}), ...(Array.isArray(extra) && extra.length ? { extraModels: extra } : {}) };
+      }).concat(moved);
     };
     const push = (file, roster) => {
       if (!roster.Units.length) { log.warn(`${file}: sin unidades, no se incluye.`); return; }
@@ -1213,6 +1384,9 @@ Se ofrece tal cual, sin garantías.
       droppedLeads += before - u.LeaderInfo.UnitNames.length;
       if (!u.LeaderInfo.UnitNames.length && !u.LeaderInfo.AttachableByKeyword) delete u.LeaderInfo;
     }
+    if (unknownLeads.length) log.warn(`Líderes con nombres de unidad sin reconocer (${unknownLeads.length}): ${unknownLeads.join('; ')}`);
+    const noTargets = rosters.flatMap(({ roster }) => roster.Units.filter(u => u.CoreAbilities.some(c => /^(leader|support)$/i.test(c)) && !u.LeaderInfo).map(u => `${roster.Name}.${u.Id}`));
+    if (noTargets.length) log.warn(`Líderes sin unidades a las que unirse (${noTargets.length}): ${noTargets.join(', ')}`);
     if (droppedLeads) log.info(`Se han quitado ${droppedLeads} referencias de líder a unidades que no existen en el dataset.`);
 
     const sizeNames = { 1000: 'Incursion', 2000: 'Strike Force', 3000: 'Onslaught' };
