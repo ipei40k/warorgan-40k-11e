@@ -1,10 +1,10 @@
 {
-  "fingerprint": "43e238d40b68090a2ba68f127aec0466ade150d84820adf88d803ef021322977",
-  "version": "1.3.261221040.0",
-  "build": 261221040,
-  "published": "2026-12-21T04:04:29.019Z",
+  "fingerprint": "34e052cde4535cc30a828e813255645f5ad094983931cbf4d98053572b07ee60",
+  "version": "1.3.261230231.0",
+  "build": 261230231,
+  "published": "2026-12-30T23:11:58.013Z",
   "factions": 35,
-  "units": 1984,
+  "units": 1883,
   "ironbuilt": {
     "wh40k-11e": "2026.12.20-stable-keyword-fixes",
     "wh40k-11e-legends": "2026.12.20-stable-archived-death-guard",
