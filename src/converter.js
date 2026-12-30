@@ -352,12 +352,15 @@
     // core abilities
     const isSupport = (u.coreRules || []).some(c => /^support$/i.test(c.name)) && !(u.coreRules || []).some(c => /^leader$/i.test(c.name));
     const coreAbilities = [];
+    const gearCore = []; // { gear, ability }: only with a piece of optional gear, so never a fixed ability of the unit
     for (const c of u.coreRules || []) {
       const name = String(c.name || '').trim();
       if (!name || /^invulnerable save/i.test(name)) continue;
       if (ctx.armyRuleNames.has(lower(name))) continue;
       const value = c.value == null ? '' : String(c.value).trim();
-      coreAbilities.push(value ? `${name} ${value}` : name);
+      const ability = value ? `${name} ${value}` : name;
+      if (c.fromOption) gearCore.push({ gear: String(c.fromOption).trim(), ability });
+      else coreAbilities.push(ability);
     }
     if (leaderListAbility && !coreAbilities.some(c => /^(leader|support)$/i.test(c))) coreAbilities.push(isSupport ? 'Support' : 'Leader');
 
@@ -905,6 +908,14 @@
       const known = unitAbilities.find(a => lower(a.Title) === lower(title));
       if (known) known.Text = [known.Text, text].filter(Boolean).join('\n');
       else unitAbilities.push({ Title: title, Text: text });
+    }
+
+    for (const { gear, ability } of gearCore) {
+      if (unitAbilities.some(a => lower(a.Text).includes(lower(ability)))) continue;
+      const text = `This unit has ${ability}.`;
+      const known = unitAbilities.find(a => lower(a.Title) === lower(gear));
+      if (known) known.Text = [known.Text, text].filter(Boolean).join('\n');
+      else unitAbilities.push({ Title: gear, Text: text });
     }
 
     // points
