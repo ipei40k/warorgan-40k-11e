@@ -1068,7 +1068,19 @@ Se ofrece tal cual, sin garantías.
       }
       return out;
     }
-    const legendsUnits = (ibFaction) => (opts.includeLegends && legends && legends.factions && legends.factions[ibFaction] && legends.factions[ibFaction].units) || [];
+    // IRONBUILT keeps some units in the main catalogue after they move to Legends and marks them with `legends: true`
+    // (Uriel Ventris, Tactical Squad, Burna Boyz...). They go to the "X Legends" roster, never to the normal one.
+    const currentUnits = (ibFaction) => (main.factions[ibFaction].data.units || []).filter(u => !u.legends);
+    const legendsUnits = (ibFaction) => {
+      if (!opts.includeLegends) return [];
+      const archive = (legends && legends.factions && legends.factions[ibFaction] && legends.factions[ibFaction].units) || [];
+      const known = new Set(archive.map(u => textKey(u.name)));
+      const moved = (main.factions[ibFaction].data.units || []).filter(u => u.legends && !known.has(textKey(u.name))).map(u => {
+        const t = u.legendsPoints && u.legendsPoints.t; // [[from this many models, points], ...]
+        return Array.isArray(t) && t.length ? { ...u, ptsTiers: null, ptsCopies: null, ptsByChapter: null, ptsTable: t.map(([minModels, pts]) => ({ minModels, pts })) } : u;
+      });
+      return archive.concat(moved);
+    };
     const push = (file, roster) => {
       if (!roster.Units.length) { log.warn(`${file}: sin unidades, no se incluye.`); return; }
       rosters.push({ file, roster });
@@ -1080,10 +1092,10 @@ Se ofrece tal cual, sin garantías.
         if (!F) { log.error(`IRONBUILT no tiene la facción '${p.ib}'.`); continue; }
         const armyRules = armyRulesOf(F.detData);
         const arNames = armyRules.map(a => lower(a.Title));
-        const units = convertUnits(F.data.units || [], p.name, { armyRuleNames: arNames });
+        const units = convertUnits(currentUnits(p.ib), p.name, { armyRuleNames: arNames });
         const roster = { Name: p.name, Units: units, Detachments: detachmentsFor(p.ib, null, p.name), ArmyRules: armyRules };
         push(`${p.name}.json`, roster);
-        if (p.name === 'Imperial Agents') push('Imperial Agents Allies.json', { Name: p.name, Units: convertUnits(F.data.units || [], 'Imperial Agents Allies', { armyRuleNames: arNames, allied: true }), Detachments: [], ArmyRules: [] });
+        if (p.name === 'Imperial Agents') push('Imperial Agents Allies.json', { Name: p.name, Units: convertUnits(currentUnits(p.ib), 'Imperial Agents Allies', { armyRuleNames: arNames, allied: true }), Detachments: [], ArmyRules: [] });
         const lu = legendsUnits(p.ib);
         if (lu.length) push(`${p.name} Legends.json`, { Name: p.name, Units: convertUnits(lu, `${p.name} Legends`, { armyRuleNames: arNames }), Detachments: [], ArmyRules: [] });
       } else if (p.kind === 'sm') {
@@ -1092,7 +1104,7 @@ Se ofrece tal cual, sin garantías.
         const armyRules = armyRulesOf(F.detData);
         const arNames = armyRules.map(a => lower(a.Title));
         const isCodex = p.chapter === 'Codex';
-        const own = (F.data.units || []).filter(u => squash(u.chapter || 'Codex') === squash(p.chapter));
+        const own = currentUnits(p.ib).filter(u => squash(u.chapter || 'Codex') === squash(p.chapter));
         const ownUnits = convertUnits(own, p.name, { armyRuleNames: arNames, chapterKeyword: isCodex ? null : p.chapter, chapterPoints: isCodex ? null : p.chapter });
         let units = ownUnits;
         let dets = detachmentsFor(p.ib, d => squash(d.chapter || 'Codex') === squash(p.chapter), p.name);
@@ -1100,7 +1112,7 @@ Se ofrece tal cual, sin garantías.
           const rule = allyRule(p.name, 'Adeptus Astartes') || {};
           const includeRules = rule.UnitIncludeRules && rule.UnitIncludeRules.length ? rule.UnitIncludeRules : [{}];
           const ownIds = new Set(ownUnits.map(u => u.Id));
-          const generic = (F.data.units || []).filter(u => squash(u.chapter || 'Codex') === 'codex');
+          const generic = currentUnits(p.ib).filter(u => squash(u.chapter || 'Codex') === 'codex');
           const genUnits = convertUnits(generic, p.name, { armyRuleNames: arNames, chapterPoints: p.chapter })
             .filter(u => !ownIds.has(u.Id));
           const copies = [];
@@ -1154,6 +1166,10 @@ Se ofrece tal cual, sin garantías.
       });
       // empty-object include rules are "remaining units" markers: keep them as {}.
     }
+    // A unit id is shown only once per list, from the first ally that has it. The chapters without their own copy of the
+    // Codex units must look there first: Imperial Agents Legends has an old Damned Legionnaires that hid the current one.
+    const codexFirst = a => (a.IsIncludedInPrimaryRoster && lower(a.FactionKeyword) === 'adeptus astartes' ? 0 : 1);
+    for (const f of factions) if (f.Allies) f.Allies.sort((a, b) => codexFirst(a) - codexFirst(b));
     // Deathwatch Support (Space Marines codex) lets any chapter take one Deathwatch KILL TEAM unit and one
     // Deathwatch CHARACTER. War Organ can show allies only with a detachment (AllowedDetachments), not count them.
     // Tested in War Organ 3.1:
