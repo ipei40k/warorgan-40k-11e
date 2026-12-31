@@ -264,7 +264,10 @@ function gruposDeEquipo(comp, modelo, cantidad, armas, avisos, contexto) {
   const base = [], especiales = [];
   for (const [k, total] of totales) {
     const porModelo = total / (cantidad * claves.get(k).multiplo);
-    if (porModelo >= 1) for (let i = 0; i < Math.max(1, Math.round(porModelo)); i++) base.push(k);
+    // Fixed gear may be repeated in the dataset ("2 godhammer lascannons" twice): save it exactly like that, or War Organ
+    // does not recognise the model's gear and unticks its options.
+    const deSerie = Math.max(0, ...(modelo.Wargear || []).map(w => (w.InitialWargear || []).filter(x => x === k).length));
+    if (porModelo >= 1) for (let i = 0; i < Math.max(1, Math.round(porModelo), deSerie); i++) base.push(k);
     else especiales.push({ k, n: Math.max(1, Math.round(total / claves.get(k).multiplo)) });
   }
   // The text only gives totals, so each piece of wargear carried by fewer models than the group goes to its own

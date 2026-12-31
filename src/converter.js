@@ -892,7 +892,13 @@
         // "2 Godhammer Lascannons". Only for fixed gear: optional gear would look unselected in lists saved before.
         const sets = compositions.flatMap(x => x.Wargear);
         const fixed = several && !priceOf(id) && !sets.some(w => w.Options.some(o => (o.Replaces || []).includes(id) || o.Options.some(x => x.Items.includes(id))));
-        if (fixed) for (const w of sets) if (w.InitialWargear.includes(id)) w.InitialWargear.push(...Array(parseInt(amount, 10) - 1).fill(id));
+        // Imported lists and lists saved before carry it once, and War Organ only shows the selected options when the saved
+        // gear matches exactly: an option that is never shown (no detachment is called "-") makes that form match too.
+        if (fixed) for (const w of sets) if (w.InitialWargear.includes(id)) {
+          const extra = Array(parseInt(amount, 10) - 1).fill(id);
+          w.InitialWargear.push(...extra);
+          if (extra.length && w.Options.length) w.Options.push({ Replaces: [id, ...extra], Options: [{ Items: [id] }], RequiredDetachment: '-' });
+        }
         if (titles.length < 2 && !fixed && (several || textKey(label) === textKey(id))) continue;
         if (!def.DisplayName) def.DisplayName = fixed ? name : label;
         reg.defs.set(id, def);
